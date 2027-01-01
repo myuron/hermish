@@ -3,9 +3,11 @@
 mod builtins;
 mod exec;
 mod expand;
+mod fd;
 mod input;
 mod message;
 mod process;
+mod redirect;
 mod search;
 mod shell;
 mod signals;

@@ -4,9 +4,12 @@
 //! 調べる。
 
 use std::fmt;
+use std::os::unix::ffi::OsStrExt;
 
 use hermish::syntax::Span;
-use hermish::syntax::ast::{Command, CommandKind, List, PartKind, Word, WordPart};
+use hermish::syntax::ast::{
+    Command, CommandKind, List, PartKind, Redirect, RedirectOp, RedirectTarget, Word, WordPart,
+};
 
 use crate::{builtins, expand};
 
@@ -72,19 +75,38 @@ impl Checker<'_> {
             let name = format!("{}=", assignment.name);
             return Err(self.feature("assignments are", &name));
         }
-        if let Some(redirect) = command.redirects.first() {
-            return Err(self.feature("redirection is", &self.source(redirect.span)));
-        }
         for word in &simple.words {
             if has_pattern(word) {
                 return Err(self.feature("pathname expansion is", &self.source(word.span)));
             }
             self.parts(&word.parts)?;
         }
+        for redirect in &command.redirects {
+            self.redirect(redirect)?;
+        }
         if let Some(name) = simple.words.first().map(expand::word)
             && builtins::is_unsupported(&name)
         {
             return Err(self.error(format!("{}: not supported yet", name.display())));
+        }
+        Ok(())
+    }
+
+    /// `*` などは、語が1つに決まらないので、対話でなければ展開しない(XCU 2.7)。対話の
+    /// ときは決まっていないので、いつも展開しないことにする。
+    fn redirect(&self, redirect: &Redirect) -> Result<(), Unsupported> {
+        let source = || self.source(redirect.span);
+        let RedirectTarget::File(op, word) = &redirect.target else {
+            return Err(self.feature("here-documents are", &source()));
+        };
+        self.parts(&word.parts)?;
+        if matches!(op, RedirectOp::DuplicateInput | RedirectOp::DuplicateOutput) {
+            let word = expand::word(word);
+            let digits = !word.is_empty() && word.as_bytes().iter().all(u8::is_ascii_digit);
+            // ほかの語の意味は、規格では決まっていない。
+            if !digits && word != "-" {
+                return Err(self.feature("`<&` or `>&` with a file name is", &source()));
+            }
         }
         Ok(())
     }
@@ -171,8 +193,15 @@ mod tests {
             ),
             ("echo $((1))", "expansion is not supported yet: `$((1))`"),
             ("echo ${x!}", "expansion is not supported yet: `${x!}`"),
-            ("rm a > b", "redirection is not supported yet: `> b`"),
-            ("cat <<E\na\nE", "redirection is not supported yet: `<<E`"),
+            ("rm a > $b", "expansion is not supported yet: `$b`"),
+            (
+                "rm a 2>& b",
+                "`<&` or `>&` with a file name is not supported yet: `2>& b`",
+            ),
+            (
+                "cat <<E\na\nE",
+                "here-documents are not supported yet: `<<E`",
+            ),
             ("ls | wc", "pipelines are not supported yet: `|`"),
             ("sleep 1 &", "asynchronous lists are not supported yet: `&`"),
             (
@@ -210,6 +239,7 @@ mod tests {
             "a; ! b && c || d",
             "[ -d / ]",
             "ls '*' ][",
+            ">a b <* 2>&1 3<&'-'",
         ] {
             assert_eq!(check(line), Ok(()), "{line}");
         }

@@ -230,23 +230,6 @@ fn command_killed_by_a_signal_is_128_plus_the_signal() {
     assert_eq!(output.status.code(), Some(128 + libc::SIGTERM));
 }
 
-#[test]
-fn unsupported_syntax_stops_a_script_before_it_runs_anything_wrong() {
-    let dir = temp_dir("unsupported");
-    fs::write(dir.join("keep"), "").unwrap();
-    let output = run(
-        hermish().current_dir(&dir),
-        "rm missing > keep\necho unreachable\n",
-    );
-    assert_eq!(output.status.code(), Some(2));
-    assert_eq!(
-        stderr(&output),
-        "hermish: line 1: redirection is not supported yet: `> keep`\n"
-    );
-    assert_eq!(stdout(&output), "");
-    assert!(dir.join("keep").exists());
-}
-
 /// 1行目を見つからないコマンドとして流すと、囲まれた行が条件に関係なく実行される。
 #[test]
 fn unsupported_constructs_run_none_of_their_lines() {

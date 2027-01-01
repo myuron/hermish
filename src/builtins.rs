@@ -2,11 +2,12 @@
 
 use std::env;
 use std::ffi::{OsStr, OsString};
-use std::io::{self, Write};
-use std::os::unix::ffi::OsStrExt;
+use std::io;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
+use crate::fd;
 use crate::message::describe;
 use crate::shell::Shell;
 
@@ -20,14 +21,21 @@ pub enum Flow {
     Exit(u8),
 }
 
-type Builtin = fn(&mut Shell, &[OsString]) -> Flow;
+#[derive(Clone, Copy)]
+pub struct Builtin {
+    /// 引数には、コマンド名を含まない。
+    pub run: fn(&mut Shell, &[OsString]) -> Flow,
+    /// 特殊組み込み(XCU 2.15)か。エラーの扱いなどが、ほかのコマンドと違う。
+    pub special: bool,
+}
 
 pub fn find(name: &OsStr) -> Option<Builtin> {
-    match name.as_bytes() {
-        b"cd" => Some(cd),
-        b"exit" => Some(exit),
-        _ => None,
-    }
+    let (run, special): (fn(&mut Shell, &[OsString]) -> Flow, _) = match name.as_bytes() {
+        b"cd" => (cd, false),
+        b"exit" => (exit, true),
+        _ => return None,
+    };
+    Some(Builtin { run, special })
 }
 
 /// POSIX にあるが、まだ実装していない組み込みか。
@@ -71,7 +79,7 @@ pub fn is_unsupported(name: &OsStr) -> bool {
 }
 
 /// 特殊組み込みの失敗。対話でなければ、シェルを終える(XCU 2.8.1)。
-fn special_failure(shell: &mut Shell, status: u8) -> Flow {
+pub fn special_failure(shell: &mut Shell, status: u8) -> Flow {
     shell.last_status = status;
     match shell.interactive {
         true => Flow::Interrupted,
@@ -143,17 +151,19 @@ fn change_dir(shell: &mut Shell, args: &[OsString]) -> Result<(), String> {
     let new = resolve(base, target_path).map_err(fail)?;
     env::set_current_dir(&new).map_err(fail)?;
 
-    if print {
-        let mut line = new.as_os_str().as_bytes().to_vec();
-        line.push(b'\n');
-        // 移動は済んでいるので、表示に失敗しても続ける。
-        let _ = io::stdout().write_all(&line);
-    }
     match old {
         Ok(old) => shell.env.insert("OLDPWD".into(), old.into()),
         Err(_) => shell.env.remove(OsStr::new("OLDPWD")),
     };
-    shell.env.insert("PWD".into(), new.into());
+    shell.env.insert("PWD".into(), new.clone().into());
+
+    // 移動は済んでいても、出力できなければ失敗にする。dash と bash も同じ。
+    if print {
+        let mut line = new.into_os_string().into_vec();
+        line.push(b'\n');
+        fd::write_all(libc::STDOUT_FILENO, &line)
+            .map_err(|err| format!("write error: {}", describe(&err)))?;
+    }
     Ok(())
 }
 

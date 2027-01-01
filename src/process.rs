@@ -88,17 +88,20 @@ impl Ended {
     }
 }
 
-pub fn wait(pid: libc::pid_t) -> io::Result<Ended> {
+/// 自分の子プロセスが終わるまで待つ。
+pub fn wait(pid: libc::pid_t) -> Ended {
     let mut status = 0;
     // SAFETY: `status` は有効なポインタ。
     while unsafe { libc::waitpid(pid, &mut status, 0) } < 0 {
         let err = io::Error::last_os_error();
         if err.kind() != io::ErrorKind::Interrupted {
-            return Err(err);
+            // 自分の子プロセスを1回だけ待つなら、起こらない。`wait` が知らないプロセス
+            // に使う値(XCU 2.9.3.1)で表す。
+            return Ended::Exited(127);
         }
     }
-    Ok(match libc::WIFSIGNALED(status) {
+    match libc::WIFSIGNALED(status) {
         true => Ended::Signaled(libc::WTERMSIG(status)),
         false => Ended::Exited(libc::WEXITSTATUS(status) as u8),
-    })
+    }
 }
