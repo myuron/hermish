@@ -109,7 +109,7 @@ impl Parser<'_> {
                     span,
                 }],
             };
-            return Ok(Word { parts, span });
+            return Ok(body_word(parts, span));
         }
         let parts = self.parse_inner(body, start, origin, |inner| {
             let parts = inner.parts(Context::HereDoc, 0)?;
@@ -119,7 +119,15 @@ impl Parser<'_> {
                 None => Ok(parts),
             }
         })?;
-        Ok(Word { parts, span })
+        Ok(body_word(parts, span))
+    }
+}
+
+fn body_word(parts: Vec<WordPart>, span: Span) -> Word {
+    Word {
+        parts,
+        span,
+        is_assignment: false,
     }
 }
 

@@ -259,6 +259,10 @@ fn a_tilde_is_a_home_directory() {
             "<~>\n</a></a>\n</b>\n",
         ),
         ("HOME=/a; cat <<E\n~ ${n-~}\nE", "~ ~\n"),
+        (
+            "HOME=/a; export x=${n-~:~/b}:~; p \"$x\"; x=${n-b:~}; p \"$x\"",
+            "</a:/a/b:/a>\n<b:/a>\n",
+        ),
     ] {
         assert_eq!(output_of(script), expected, "{script}");
     }
@@ -276,6 +280,31 @@ fn a_tilde_is_a_home_directory() {
     fs::create_dir(dir.join("sub")).unwrap();
     let script = "HOME=$PWD/sub; echo a >~/f; cat sub/f";
     assert_eq!(run_in(&dir, script), ("a\n".into(), "".into(), 0));
+}
+
+/// `export` と `readonly` の引数は、代入と同じように展開する(XCU 2.9.1.1)。
+#[test]
+fn arguments_of_declaration_utilities_are_expanded_as_assignments() {
+    check(&[
+        (
+            "v='a  b' HOME=/h; export x=$v:~ y=\"$v\"c; printenv x; printenv y",
+            "a  b:/h\na  bc\n",
+        ),
+        (
+            "HOME=/h; 'ex'port x=~ y=z~:~/a; p \"$x\" \"$y\"",
+            "</h><z~:/h/a>\n",
+        ),
+        (
+            "v='a  b*'; readonly x=$v y=*; p \"$x\" \"$y\"",
+            "<a  b*><*>\n",
+        ),
+        (
+            "v='x y'; export $v; x=1 y=2; printenv x; printenv y",
+            "1\n2\n",
+        ),
+        // ほかのコマンドの引数は、普通に展開する。
+        ("v='a b' HOME=/h; p x=$v x=~", "<x=a><b><x=~>\n"),
+    ]);
 }
 
 #[test]

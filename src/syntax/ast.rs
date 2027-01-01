@@ -186,6 +186,10 @@ impl HereDoc {
 pub struct Word {
     pub parts: Vec<WordPart>,
     pub span: Span,
+    /// `export` などの引数で、`名前=値` の形をしているか。
+    ///
+    /// 代入と同じように展開し、単語分割とパス名展開をしない(XCU 2.9.1.1)。
+    pub is_assignment: bool,
 }
 
 impl Word {

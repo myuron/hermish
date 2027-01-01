@@ -205,7 +205,11 @@ impl Parser<'_> {
             },
             _ => self.span(start..start),
         };
-        Word { parts, span }
+        Word {
+            parts,
+            span,
+            is_assignment: false,
+        }
     }
 
     fn backslash(&mut self, context: Context, parts: &mut Parts) {
@@ -679,6 +683,14 @@ impl Word {
             span,
         };
         self.parts.splice(..merged, [literal]);
+    }
+
+    /// `名前=値` の形なら、値のチルダを代入と同じように展開する語にする。
+    pub(super) fn mark_assignment(&mut self) {
+        if let Some((_, _, equals)) = self.assignment() {
+            self.is_assignment = true;
+            self.assignment_tildes(0, equals + 1);
+        }
     }
 
     /// `名前=値` の形なら、最初の部品と、その中の `=` の位置。

@@ -75,7 +75,7 @@ impl Checker<'_> {
             self.parts(&assignment.value.parts, false)?;
         }
         for word in &simple.words {
-            self.word(word, true)?;
+            self.word(word, !word.is_assignment)?;
         }
         for redirect in &command.redirects {
             self.redirect(redirect)?;
@@ -271,6 +271,7 @@ mod tests {
             "echo ${x!} ${#x} ${x#*} \"${x-*}\"",
             "x=${x-*} echo >${x-*}",
             "set -- -e $1",
+            "export a=* $b",
             "$a >$b 2>&$c",
             "cat <<E\na\\$(b) $b *\nE",
             "cat <<'E'\n$a\nE",

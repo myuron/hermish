@@ -40,6 +40,10 @@ pub fn words(shell: &mut Shell, words: &[Word]) -> Result<Vec<OsString>> {
             fields.push(OsString::from_vec(text.to_vec()));
             continue;
         }
+        if word.is_assignment {
+            fields.push(OsString::from_vec(value(shell, word)?));
+            continue;
+        }
         let mut output = Output::new(Context::Fields);
         parts(shell, &word.parts, Style::Written, &mut output)?;
         fields.append(&mut output.into_fields()?);
