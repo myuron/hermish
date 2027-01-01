@@ -221,3 +221,37 @@ fn failed_cd_stays_where_it_was() {
     let output = run(hermish().env_remove("HOME"), "cd\n");
     assert_eq!(stderr(&output), "hermish: cd: HOME not set\n");
 }
+
+#[test]
+fn cd_leaves_a_directory_that_has_been_removed() {
+    let dir = temp_dir("cd_removed");
+    let home = dir.display();
+    for (command, destination) in [("cd /", "/".to_owned()), ("cd", home.to_string())] {
+        fs::create_dir(dir.join("gone")).unwrap();
+        let output = run(
+            hermish().current_dir(dir.join("gone")).env("HOME", &dir),
+            &format!("rmdir {home}/gone\n{command}\n/bin/pwd\nprintenv OLDPWD\n"),
+        );
+        assert_eq!(stderr(&output), "", "{command}");
+        assert_eq!(
+            stdout(&output),
+            format!("{destination}\n{home}/gone\n"),
+            "{command}"
+        );
+    }
+}
+
+/// ビルド用のディレクトリを作り直したときなど、同じ名前の別物になった場合。
+#[test]
+fn cd_dot_enters_a_directory_that_has_been_recreated() {
+    let dir = temp_dir("cd_recreated");
+    let work = dir.join("work");
+    fs::create_dir(&work).unwrap();
+    let path = work.display();
+    let output = run(
+        hermish().current_dir(&work),
+        &format!("rmdir {path}\nmkdir {path}\ncd .\ntouch made\n"),
+    );
+    assert_eq!(stderr(&output), "");
+    assert!(work.join("made").exists());
+}

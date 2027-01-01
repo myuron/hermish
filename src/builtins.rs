@@ -103,8 +103,15 @@ fn change_dir(shell: &mut Shell, args: &[OsString]) -> Result<(), String> {
     };
 
     let fail = |err: io::Error| format!("{}: {}", target.display(), describe(&err));
-    let old = logical_cwd(shell).map_err(fail)?;
-    let new = resolve(&old, Path::new(&target)).map_err(fail)?;
+    let target_path = Path::new(&target);
+    let old = logical_cwd(shell);
+    let base = match &old {
+        Ok(old) => old,
+        // 絶対パスなら、現在地がわからなくても移動できる。
+        Err(_) if target_path.is_absolute() => Path::new("/"),
+        Err(err) => return Err(format!("cannot find the current directory: {err}")),
+    };
+    let new = resolve(base, target_path).map_err(fail)?;
     env::set_current_dir(&new).map_err(fail)?;
 
     if print {
@@ -113,23 +120,31 @@ fn change_dir(shell: &mut Shell, args: &[OsString]) -> Result<(), String> {
         // 移動は済んでいるので、表示に失敗しても続ける。
         let _ = io::stdout().write_all(&line);
     }
-    shell.env.insert("OLDPWD".into(), old.into());
+    match old {
+        Ok(old) => shell.env.insert("OLDPWD".into(), old.into()),
+        Err(_) => shell.env.remove(OsStr::new("OLDPWD")),
+    };
     shell.env.insert("PWD".into(), new.into());
     Ok(())
 }
 
 /// 現在のディレクトリを、たどってきたシンボリックリンクを残した形で返す。
 ///
-/// PWD が本当に現在地を指していれば使い、そうでなければ OS に聞く。
+/// PWD が本当に現在地を指していれば使い、そうでなければ OS に聞く。現在地が削除されて
+/// いると OS も答えられないので、そのときは最後にわかっていた場所として PWD を使う。
 pub fn logical_cwd(shell: &Shell) -> io::Result<PathBuf> {
-    if let Some(pwd) = shell.env.get(OsStr::new("PWD")).map(Path::new)
-        && is_clean(pwd)
+    let pwd = shell
+        .env
+        .get(OsStr::new("PWD"))
+        .map(Path::new)
+        .filter(|pwd| is_clean(pwd));
+    if let Some(pwd) = pwd
         && let (Ok(pwd_dir), Ok(here)) = (pwd.metadata(), Path::new(".").metadata())
         && (pwd_dir.dev(), pwd_dir.ino()) == (here.dev(), here.ino())
     {
         return Ok(pwd.to_owned());
     }
-    env::current_dir()
+    env::current_dir().or_else(|err| pwd.map(Path::to_owned).ok_or(err))
 }
 
 /// 絶対パスで、`.` や `..` を含まないか。
