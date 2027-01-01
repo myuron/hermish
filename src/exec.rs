@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::{self, ExitStatus};
 
 use crate::command::Command;
+use crate::message;
 use crate::shell::Shell;
 
 const NOT_EXECUTABLE: u8 = 126;
@@ -19,7 +20,7 @@ pub fn run(shell: &Shell, command: &Command) -> u8 {
     let name = command.name.display();
     let path = shell.env.get(OsStr::new("PATH"));
     let Some(program) = find_program(&command.name, path) else {
-        eprintln!("hermish: {name}: command not found");
+        message::error(format_args!("{name}: command not found"));
         return NOT_FOUND;
     };
 
@@ -32,7 +33,7 @@ pub fn run(shell: &Shell, command: &Command) -> u8 {
     match result {
         Ok(status) => exit_code(status),
         Err(err) => {
-            eprintln!("hermish: {name}: {}", describe(&err));
+            message::error(format_args!("{name}: {}", describe(&err)));
             if err.kind() == ErrorKind::NotFound {
                 NOT_FOUND
             } else {

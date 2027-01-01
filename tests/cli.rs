@@ -95,6 +95,23 @@ fn missing_command_is_127_and_the_shell_goes_on() {
     assert_eq!(stdout(&output), "still here\n");
 }
 
+/// いつも書き込みに失敗する `/dev/full` は、Linux にしかない。
+#[cfg(target_os = "linux")]
+#[test]
+fn goes_on_when_an_error_cannot_be_written() {
+    let mut child = hermish()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(fs::File::options().write(true).open("/dev/full").unwrap())
+        .spawn()
+        .unwrap();
+    let script = b"no-such-command\ncd /no/such/dir\necho still here\n";
+    child.stdin.take().unwrap().write_all(script).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(stdout(&output), "still here\n");
+    assert_eq!(output.status.code(), Some(0));
+}
+
 #[test]
 fn command_that_cannot_be_executed_is_126() {
     let dir = temp_dir("not_executable");

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fmt::Display;
 use std::fs::File;
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, IsTerminal};
 
 use hermish::syntax::ast::List;
 use hermish::syntax::{ErrorKind, Parser, Source};
@@ -13,6 +13,7 @@ use crate::builtins::{self, Flow};
 use crate::command;
 use crate::exec;
 use crate::input::{self, LineReader};
+use crate::message;
 use crate::signals;
 
 pub struct Shell {
@@ -46,7 +47,7 @@ impl Shell {
                 interactive: self.interactive,
             },
             Err(err) => {
-                eprintln!("hermish: cannot read standard input: {err}");
+                message::error(format_args!("cannot read standard input: {err}"));
                 return 2;
             }
         };
@@ -69,23 +70,23 @@ impl Shell {
                 },
                 Ok(None) => {
                     if self.interactive {
-                        eprintln!();
+                        message::write("\n");
                     }
                     return self.last_status;
                 }
                 Err(err) => match err.kind {
                     ErrorKind::Read(err) if err.kind() == io::ErrorKind::Interrupted => {
-                        eprintln!();
+                        message::write("\n");
                         self.last_status = 128 + libc::SIGINT as u8;
                     }
                     ErrorKind::Read(err) => {
-                        eprintln!("hermish: cannot read standard input: {err}");
+                        message::error(format_args!("cannot read standard input: {err}"));
                         return 2;
                     }
                     _ => {
                         // 続きを待つプロンプトで Ctrl-D が押されると、行の途中で終わる。
                         if self.interactive && err.is_incomplete() {
-                            eprintln!();
+                            message::write("\n");
                         }
                         let flow = match self.interactive {
                             true => self.reject(&err),
@@ -114,7 +115,7 @@ impl Shell {
 
         self.last_status = exec::run(self, &command);
         if self.interactive && self.last_status == 128 + libc::SIGINT as u8 {
-            eprintln!();
+            message::write("\n");
         }
         Ok(Flow::Continue)
     }
@@ -125,7 +126,7 @@ impl Shell {
     /// すると危ないので、対話でなければ終わり、対話なら、貼り付けなどですでに届いている
     /// 行を捨てる。
     fn reject(&mut self, message: impl Display) -> Flow {
-        eprintln!("hermish: {message}");
+        message::error(message);
         self.last_status = 2;
         if !self.interactive {
             return Flow::Exit(2);
@@ -145,18 +146,11 @@ impl Source for StandardInput {
     fn read_line(&mut self, text: &mut Vec<u8>, continued: bool) -> io::Result<bool> {
         if self.interactive {
             signals::forget_interrupt();
-            prompt(if continued { b"> " } else { b"$ " });
+            message::write(if continued { "> " } else { "$ " });
             if !signals::wait_for_input()? {
                 return Err(io::ErrorKind::Interrupted.into());
             }
         }
         self.reader.read_line(text)
     }
-}
-
-fn prompt(text: &[u8]) {
-    let mut stderr = io::stderr();
-    // プロンプトを出せなくても、入力は読み続ける。
-    let _ = stderr.write_all(text);
-    let _ = stderr.flush();
 }
