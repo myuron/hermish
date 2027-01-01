@@ -277,7 +277,7 @@ fn redirection_failed(shell: &Shell, err: &redirect::Failure) -> Ended {
 fn find(shell: &Shell, command: &Simple) -> Result<Image, Ended> {
     let name = &command.words[0];
     let Some(program) = find_program(shell, name) else {
-        shell.error(format_args!("{}: command not found", name.display()));
+        shell.error(format_args!("{}: command not found", message::name(name)));
         return Err(NOT_FOUND);
     };
     Image::new(program, &command.words, &shell.env)
@@ -286,7 +286,7 @@ fn find(shell: &Shell, command: &Simple) -> Result<Image, Ended> {
 
 fn cannot_execute(shell: &Shell, command: &Simple, err: &io::Error) -> Ended {
     let name = command.words.first().map(OsString::as_os_str);
-    let name = name.unwrap_or_default().display();
+    let name = message::name(name.unwrap_or_default());
     shell.error(format_args!("{name}: {}", describe(err)));
     match err.kind() {
         ErrorKind::NotFound => NOT_FOUND,

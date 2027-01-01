@@ -11,7 +11,7 @@ use std::{fmt, fs, io};
 
 use hermish::syntax::ast::{Redirect, RedirectOp, RedirectTarget};
 
-use crate::message::describe;
+use crate::message::{self, describe};
 use crate::shell::Shell;
 use crate::{expand, fd, here_doc};
 
@@ -107,7 +107,7 @@ impl Redirected {
                 };
             }
         };
-        self.place(to, &word.to_string_lossy(), || fd::open(&word, flags))
+        self.place(to, &message::name(&word), || fd::open(&word, flags))
     }
 
     /// `open` で開いたファイルを `to` に置く。`name` は、エラーに出す名前。
