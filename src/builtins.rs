@@ -148,7 +148,7 @@ fn exit(shell: &mut Shell, args: &[OsString]) -> Flow {
     }
 }
 
-/// `cd [dir]` と `cd -`。
+/// `cd [--] [dir]` と `cd -`。
 fn cd(shell: &mut Shell, args: &[OsString]) -> Flow {
     shell.last_status = match change_dir(shell, args) {
         Ok(()) => 0,
@@ -168,6 +168,10 @@ fn change_dir(shell: &mut Shell, args: &[OsString]) -> Result<(), String> {
             .filter(|value| !value.is_empty())
             .map(OsStr::to_owned)
             .ok_or_else(|| format!("{name} not set"))
+    };
+    let args = match args {
+        [dashes, args @ ..] if dashes == "--" => args,
+        args => args,
     };
     let (target, print) = match args {
         [] => (variable("HOME")?, false),
