@@ -159,7 +159,7 @@ fn cd_moves_the_shell_and_its_children() {
     fs::create_dir(dir.join("sub")).unwrap();
     let output = run(
         hermish().current_dir(&dir).env("HOME", &dir),
-        "cd sub\n/bin/pwd\nprintenv PWD OLDPWD\ncd -\ncd sub/../sub/.\nprintenv PWD\ncd\nprintenv PWD\n",
+        "cd sub\n/bin/pwd\nprintenv PWD\nprintenv OLDPWD\ncd -\ncd sub/../sub/.\nprintenv PWD\ncd\nprintenv PWD\n",
     );
     let home = dir.display();
     assert_eq!(stderr(&output), "");
