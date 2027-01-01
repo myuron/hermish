@@ -252,19 +252,19 @@ fn unsupported_constructs_run_none_of_their_lines() {
         "function f {\nrm keep\n}\n",
         "{\nrm keep\n}\n",
         "sleep 0 &\nrm keep\n",
-        "HOME=$x\nrm keep\n",
+        "HOME=$(x)\nrm keep\n",
         "set -e\nfalse\nrm keep\n",
         "return\nrm keep\n",
         "umask 077\nrm keep\n",
         "alias a=b\nrm keep\n",
         "rm keep; if false; then a; fi\n",
-        "rm keep; echo $x\n",
+        "rm keep; echo $(x)\n",
         "rm keep && rm keep &\n",
         "rm keep || set -e\n",
-        "rm keep | cat $x\n",
+        "rm keep | cat $(x)\n",
         "rm keep | read x\n",
         "f() {\nrm keep\n}\n",
-        "cat <<E\n$a\nE\nrm keep\n",
+        "cat <<E\n$(a)\nE\nrm keep\n",
         "echo $(rm keep)\nrm keep\n",
     ] {
         fs::write(dir.join("keep"), "").unwrap();
@@ -440,6 +440,20 @@ fn cd_leaves_a_directory_that_has_been_removed() {
             "{command}"
         );
     }
+}
+
+/// 前の場所がわからなければ、古い OLDPWD を残さない。
+#[test]
+fn cd_forgets_the_old_directory_when_it_is_unknown() {
+    let dir = temp_dir("cd_unknown");
+    fs::create_dir(dir.join("gone")).unwrap();
+    let output = run(
+        hermish()
+            .current_dir(dir.join("gone"))
+            .env("OLDPWD", "/old"),
+        "rmdir \"$PWD\"; unset PWD; cd /; printenv OLDPWD || echo unset",
+    );
+    assert_eq!(stdout(&output), "unset\n");
 }
 
 /// ビルド用のディレクトリを作り直したときなど、同じ名前の別物になった場合。

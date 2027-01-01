@@ -3,15 +3,17 @@
 //! 一部だけを実行したり、間違った意味で実行したりしないように、実行を始める前に全体を
 //! 調べる。
 
+use std::ffi::OsStr;
 use std::fmt;
 use std::os::unix::ffi::OsStrExt;
 
 use hermish::syntax::Span;
 use hermish::syntax::ast::{
-    Command, CommandKind, List, PartKind, Redirect, RedirectOp, RedirectTarget, Word, WordPart,
+    Command, CommandKind, List, Parameter, ParameterExpansion, ParameterOp, PartKind, Redirect,
+    RedirectOp, RedirectTarget, SpecialParameter, Word, WordPart,
 };
 
-use crate::{builtins, expand};
+use crate::builtins;
 
 /// まだ実行できない構文か、組み込みコマンド。
 #[derive(Debug, PartialEq, Eq)]
@@ -75,12 +77,17 @@ impl Checker<'_> {
                 return Err(self.feature("pathname expansion is", &self.source(word.span)));
             }
             self.parts(&word.parts)?;
+            let splits = |part: &&WordPart| matches!(part.kind, PartKind::Parameter(_));
+            if let Some(part) = word.parts.iter().find(splits) {
+                return Err(self.feature("field splitting is", &self.source(part.span)));
+            }
         }
         for redirect in &command.redirects {
             self.redirect(redirect)?;
         }
-        if let Some(name) = simple.words.first().map(expand::word)
-            && builtins::is_unsupported(&name)
+        if let Some(name) = simple.words.first().and_then(Word::without_quotes)
+            && let name = OsStr::from_bytes(&name)
+            && builtins::is_unsupported(name)
         {
             return Err(self.error(format!("{}: not supported yet", name.display())));
         }
@@ -97,10 +104,13 @@ impl Checker<'_> {
         };
         self.parts(&word.parts)?;
         if matches!(op, RedirectOp::DuplicateInput | RedirectOp::DuplicateOutput) {
-            let word = expand::word(word);
-            let digits = !word.is_empty() && word.as_bytes().iter().all(u8::is_ascii_digit);
+            // 展開を含む語は、展開したあとで調べる。
+            let Some(word) = word.without_quotes() else {
+                return Ok(());
+            };
+            let digits = !word.is_empty() && word.iter().all(u8::is_ascii_digit);
             // ほかの語の意味は、規格では決まっていない。
-            if !digits && word != "-" {
+            if !digits && word != b"-" {
                 return Err(self.feature("`<&` or `>&` with a file name is", &source()));
             }
         }
@@ -111,14 +121,14 @@ impl Checker<'_> {
         for part in parts {
             match &part.kind {
                 PartKind::Literal(_) | PartKind::Quoted(_) => {}
+                // 使わない枝にあるだけなら問題ないので、展開するときのエラーにする。
+                PartKind::BadSubstitution(_) => {}
+                PartKind::Parameter(expansion) if can_expand(expansion) => {}
                 PartKind::DoubleQuoted(inner) => self.parts(inner)?,
                 PartKind::Tilde(_) => {
                     return Err(self.feature("tilde expansion is", &self.source(part.span)));
                 }
-                PartKind::Parameter(_)
-                | PartKind::Command(_)
-                | PartKind::Arithmetic(_)
-                | PartKind::BadSubstitution(_) => {
+                PartKind::Parameter(_) | PartKind::Command(_) | PartKind::Arithmetic(_) => {
                     return Err(self.feature("expansion is", &self.source(part.span)));
                 }
             }
@@ -148,6 +158,17 @@ impl Checker<'_> {
         let text = String::from_utf8_lossy(text);
         text.lines().next().unwrap_or_default().into()
     }
+}
+
+fn can_expand(expansion: &ParameterExpansion) -> bool {
+    let positional = matches!(
+        expansion.parameter,
+        Parameter::Positional(1..)
+            | Parameter::Special(
+                SpecialParameter::At | SpecialParameter::Star | SpecialParameter::Count
+            )
+    );
+    !positional && expansion.op == ParameterOp::Value
 }
 
 /// 引用符の外に、パス名展開の記号があるか。`[` は、後ろに `]` があるときだけ。
@@ -182,35 +203,39 @@ mod tests {
     #[test]
     fn rejects_what_cannot_run_yet() {
         for (line, message) in [
-            ("echo a$HOME", "expansion is not supported yet: `$HOME`"),
+            ("echo a$(a)", "expansion is not supported yet: `$(a)`"),
             (
                 "echo \"`date`\"",
                 "expansion is not supported yet: ``date``",
             ),
             ("echo $((1))", "expansion is not supported yet: `$((1))`"),
-            ("echo ${x!}", "expansion is not supported yet: `${x!}`"),
-            ("rm a > $b", "expansion is not supported yet: `$b`"),
+            ("echo ${x#a}", "expansion is not supported yet: `${x#a}`"),
+            ("echo a$b", "field splitting is not supported yet: `$b`"),
+            ("rm a > $(b)", "expansion is not supported yet: `$(b)`"),
             (
                 "rm a 2>& b",
                 "`<&` or `>&` with a file name is not supported yet: `2>& b`",
             ),
-            ("cat <<E\na $b\nE", "expansion is not supported yet: `$b`"),
-            ("a | b <$c | d", "expansion is not supported yet: `$c`"),
+            (
+                "cat <<E\na $(b)\nE",
+                "expansion is not supported yet: `$(b)`",
+            ),
+            ("a | b <$(c) | d", "expansion is not supported yet: `$(c)`"),
             ("a | read b", "read: not supported yet"),
             ("sleep 1 &", "asynchronous lists are not supported yet: `&`"),
             (
                 "a; b && c &",
                 "asynchronous lists are not supported yet: `&`",
             ),
-            ("a; $b", "expansion is not supported yet: `$b`"),
-            ("a && b || ! $c", "expansion is not supported yet: `$c`"),
+            ("a; $(b)", "expansion is not supported yet: `$(b)`"),
+            ("a && b || ! $(c)", "expansion is not supported yet: `$(c)`"),
             ("(true)", "compound commands are not supported yet: `(`"),
             (
                 "until a; do b; done",
                 "compound commands are not supported yet: `until`",
             ),
             ("f() { a; }", "functions are not supported yet: `f`"),
-            ("a=b$c", "expansion is not supported yet: `$c`"),
+            ("a=b$(c)", "expansion is not supported yet: `$(c)`"),
             ("a=b:~/c d", "tilde expansion is not supported yet: `~`"),
             ("rm *.o", "pathname expansion is not supported yet: `*.o`"),
             ("ls 'a'?", "pathname expansion is not supported yet: `'a'?`"),
@@ -234,8 +259,10 @@ mod tests {
             "a; ! b && c || d | e",
             "[ -d / ]",
             "ls '*' ][",
-            "a=* b='$c' d",
-            "cat <<E\na\\$b *\nE",
+            "a=* b='$c'$d e",
+            "echo ${x!}",
+            "a \"$b\" >$b 2>&$c",
+            "cat <<E\na\\$(b) $b *\nE",
             "cat <<'E'\n$a\nE",
             ">a b <* 2>&1 3<&'-'",
         ] {

@@ -140,8 +140,8 @@ fn prompts_and_exits_on_ctrl_d() {
 fn unsupported_syntax_does_not_end_the_session() {
     let mut shell = Session::start();
     shell.expect("$ ");
-    shell.send("echo $HOME\n");
-    shell.expect("not supported yet: `$HOME`\r\n$ ");
+    shell.send("echo $(a)\n");
+    shell.expect("not supported yet: `$(a)`\r\n$ ");
     shell.send("exit 3\n");
     assert_eq!(shell.exit_code(), Some(3));
 }

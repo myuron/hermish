@@ -1,5 +1,6 @@
 //! シェルの状態と、読む → 解析する → 実行する のループ。
 
+use std::ffi::OsString;
 use std::fmt::Display;
 use std::io::{self, IsTerminal};
 use std::os::unix::ffi::OsStringExt;
@@ -15,6 +16,10 @@ use crate::support;
 use crate::variables::Variables;
 
 pub struct Shell {
+    /// `$0`。起動されたときの名前。
+    pub name: OsString,
+    /// `$$`。サブシェルの中でも変わらない。
+    pub pid: u32,
     pub variables: Variables,
     /// 直前のコマンドの終了ステータス。
     pub last_status: u8,
@@ -24,8 +29,10 @@ pub struct Shell {
 }
 
 impl Shell {
-    pub fn new() -> Self {
+    pub fn new(name: OsString) -> Self {
         let mut shell = Shell {
+            name,
+            pid: std::process::id(),
             variables: Variables::from_environment(std::env::vars_os()),
             last_status: 0,
             line: 1,
@@ -34,11 +41,21 @@ impl Shell {
         };
         // 引き継いだ PWD が実際の現在地と違うことがあるので、合わせておく。
         if let Ok(cwd) = builtins::logical_cwd(&shell) {
-            // 読み取り専用の変数は、まだない。
-            _ = shell.variables.set("PWD", cwd.into_os_string().into_vec());
+            shell.initialize("PWD", cwd.into_os_string().into_vec());
             shell.variables.export("PWD");
         }
+        // 危険な IFS を受け継がないように、いつも既定の値から始める(XCU 2.5.3)。
+        shell.initialize("IFS", b" \t\n".to_vec());
+        let parent = std::os::unix::process::parent_id();
+        shell.initialize("PPID", parent.to_string().into_bytes());
+        // 代入するまでは、`expand` が実行中の行を返す。
+        _ = shell.variables.unset("LINENO");
         shell
+    }
+
+    fn initialize(&mut self, name: &str, value: Vec<u8>) {
+        // 読み取り専用の変数は、まだないので、失敗しない。
+        _ = self.variables.set(name, value);
     }
 
     /// EOF か `exit` まで実行し、シェル自身の終了ステータスを返す。

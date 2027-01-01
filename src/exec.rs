@@ -85,7 +85,9 @@ fn connected(shell: &mut Shell, commands: &[Command]) -> Flow {
                 }
             }
         }
-        let started = launch(shell, &Simple::new(command), &mut ends);
+        let started = Simple::new(shell, command)
+            .map_err(NotStarted::from)
+            .and_then(|command| launch(shell, &command, &mut ends));
         children.push(started);
         input = ends.next;
     }
@@ -128,17 +130,30 @@ struct Simple<'a> {
 }
 
 impl<'a> Simple<'a> {
-    fn new(command: &'a Command) -> Self {
+    fn new(shell: &Shell, command: &'a Command) -> Result<Self, Fatal> {
         let CommandKind::Simple(simple) = &command.kind else {
             unreachable!("support::check() rejects other commands");
         };
-        let words = expand::words(&simple.words);
-        Simple {
-            builtin: words.first().and_then(|name| builtins::find(name)),
-            words,
-            redirects: redirect::expand(&command.redirects),
-            assignments: &simple.assignments,
+        let fatal = |err| {
+            shell.error(err);
+            Fatal
+        };
+        let words = expand::words(shell, &simple.words).map_err(fatal)?;
+        let builtin = words.first().and_then(|name| builtins::find(name));
+        // `support::check` には、展開したあとの名前はわからない。
+        if let Some(name) = words.first()
+            && builtin.is_none()
+            && builtins::is_unsupported(name)
+        {
+            shell.error(format_args!("{}: not supported yet", name.display()));
+            return Err(Fatal);
         }
+        Ok(Simple {
+            builtin,
+            words,
+            redirects: redirect::expand(shell, &command.redirects).map_err(fatal)?,
+            assignments: &simple.assignments,
+        })
     }
 
     fn is_external(&self) -> bool {
@@ -149,7 +164,9 @@ impl<'a> Simple<'a> {
 /// パイプラインではない、1つのコマンド。
 fn command(shell: &mut Shell, command: &Command) -> Flow {
     shell.line = command.line;
-    let command = Simple::new(command);
+    let Ok(command) = Simple::new(shell, command) else {
+        return shell.fatal(FATAL.status());
+    };
     if command.is_external() {
         let ended = match launch(shell, &command, &mut Ends::default()) {
             Ok(pid) => process::wait(pid),
@@ -194,7 +211,7 @@ fn run_here(shell: &mut Shell, command: &Simple) -> Flow {
     flow
 }
 
-/// 代入の誤り。もう知らせてある。対話でないシェルは終わる(XCU 2.8.1)。
+/// 代入か展開の誤り。もう知らせてある。対話でないシェルは終わる(XCU 2.8.1)。
 struct Fatal;
 
 /// 左から順に代入する。あとの値では、前に代入した変数を使える。
@@ -206,7 +223,14 @@ fn assign(
     set: fn(&mut Variables, &str, Vec<u8>) -> Result<(), ReadOnly>,
 ) -> Result<(), Fatal> {
     for Assignment { name, value, .. } in assignments {
-        if let Err(err) = set(&mut shell.variables, name, expand::value(value)) {
+        let value = match expand::value(shell, value) {
+            Ok(value) => value,
+            Err(err) => {
+                shell.error(err);
+                return Err(Fatal);
+            }
+        };
+        if let Err(err) = set(&mut shell.variables, name, value) {
             shell.error(err);
             return Err(Fatal);
         }

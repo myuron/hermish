@@ -1,0 +1,134 @@
+//! 語の展開(XCU 2.6)を、外から確かめる。
+
+mod common;
+
+use std::fs;
+use std::path::PathBuf;
+use std::sync::OnceLock;
+
+use common::{hermish, run, run_in, stderr, stdout, temp_dir, write_script};
+
+/// `script` を、引数を `<...>` で囲んで出す `p` を使えるようにして実行する。
+///
+/// 標準出力を返す。エラーがなく、0で終わることも確かめる。
+fn output_of(script: &str) -> String {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    let dir = DIR.get_or_init(|| {
+        let dir = temp_dir("expansion");
+        let p = "#!/bin/sh\nfor i do printf '<%s>' \"$i\"; done; echo\n";
+        write_script(&dir.join("p"), p);
+        dir
+    });
+    let path = format!("{}:/usr/bin:/bin", dir.display());
+    let output = run(hermish().env("PATH", path), script);
+    assert_eq!(stderr(&output), "", "{script}");
+    assert_eq!(output.status.code(), Some(0), "{script}");
+    stdout(&output).into()
+}
+
+#[track_caller]
+fn check(cases: &[(&str, &str)]) {
+    for (script, expected) in cases {
+        assert_eq!(output_of(script), *expected, "{script}");
+    }
+}
+
+#[test]
+fn variables_are_replaced_by_their_values() {
+    check(&[
+        (
+            "x=1; p \"$x\" a\"$x-${x}b\" '$x' \\$x",
+            "<1><a1-1b><$x><$x>\n",
+        ),
+        ("p \"$no_such\" \"a${no_such}b\"", "<><ab>\n"),
+        ("x=1 y=$x; p \"$y\"; x=2 y=$x; p \"$y\"", "<1>\n<2>\n"),
+        ("x=1; x=2 p \"$x\"; p \"$x\"", "<1>\n<1>\n"),
+        ("x=p; \"$x\" a", "<a>\n"),
+        ("x='a  b' y=$x z=\"$x\"; p \"$y\" \"$z\"", "<a  b><a  b>\n"),
+        ("x='$y'; p \"$x\"", "<$y>\n"),
+    ]);
+}
+
+#[test]
+fn special_parameters_describe_the_shell() {
+    check(&[
+        ("false; p \"$?\" \"$?\"; p \"$?\"", "<1><1>\n<0>\n"),
+        (
+            "p \"$-\" \"$!\"; x=$$; p | p; sh -c 'test $PPID = '\"$x\" && p ok",
+            "<><>\n\n<ok>\n",
+        ),
+        (
+            "p \"$LINENO\"\n\np \"$LINENO\"; LINENO=9; p \"$LINENO\"",
+            "<1>\n<3>\n<9>\n",
+        ),
+    ]);
+    let output = run(&mut hermish(), "echo \"$0 $PPID\"\n");
+    let parent = std::process::id();
+    let name = env!("CARGO_BIN_EXE_hermish");
+    assert_eq!(stdout(&output), format!("{name} {parent}\n"));
+}
+
+#[test]
+fn redirections_and_here_documents_are_expanded() {
+    let dir = temp_dir("expanded_redirections");
+    for (script, out) in [
+        // リダイレクト先は、区切らない。
+        ("x='a b'; echo 1 >$x; cat 'a b'", "1\n"),
+        ("x=f; echo 2 >$x; x=g cat <$x", "2\n"),
+        ("x=1; echo 3 2>&$x", "3\n"),
+        ("x=-; cat <&$x 2>f || echo closed", "closed\n"),
+        (
+            "x='a  b'; cat <<E\n$x \"$x\" '$x' \\$x\nE",
+            "a  b \"a  b\" 'a  b' $x\n",
+        ),
+        ("x=1; cat <<'E'\n$x\nE", "$x\n"),
+        // 前に書いた代入は、リダイレクトには効かない。
+        ("x=a; x=b cat <<E\n$x\nE", "a\n"),
+    ] {
+        assert_eq!(run_in(&dir, script), (out.into(), "".into(), 0), "{script}");
+    }
+    for (script, message) in [
+        ("x=f; echo >&$x; echo next", "f: not a file descriptor"),
+        ("echo >&$x; echo next", ": not a file descriptor"),
+        ("echo >$x; echo next", ": No such file or directory"),
+    ] {
+        let (stdout, stderr, _) = run_in(&dir, script);
+        assert_eq!(stdout, "next\n", "{script}");
+        assert_eq!(stderr, format!("hermish: line 1: {message}\n"), "{script}");
+    }
+}
+
+/// 展開の誤りでは、コマンドを実行せず、対話でないシェルは終わる(XCU 2.8.1)。
+#[test]
+fn an_expansion_error_ends_the_shell() {
+    let dir = temp_dir("expansion_errors");
+    for (script, message) in [
+        ("rm keep \"${x!}\"", "${x!}: bad substitution"),
+        ("rm keep >${x!}", "${x!}: bad substitution"),
+        ("x=${x!} rm keep", "${x!}: bad substitution"),
+        ("x=${x!}", "${x!}: bad substitution"),
+        ("cat <<E\n${x!}\nE", "${x!}: bad substitution"),
+        // 展開したあとで、まだできないことがわかるもの。
+        ("x=eval; \"$x\" rm keep", "eval: not supported yet"),
+    ] {
+        fs::write(dir.join("keep"), "").unwrap();
+        let (stdout, stderr, status) = run_in(&dir, &format!("{script}\necho next"));
+        assert_eq!(stderr, format!("hermish: line 1: {message}\n"), "{script}");
+        assert_eq!((&*stdout, status), ("", 2), "{script}");
+        assert!(dir.join("keep").exists(), "ran rm: {script}");
+    }
+    // パイプラインの中では、そのコマンドが終わるだけ。
+    let (stdout, _, status) = run_in(
+        &dir,
+        "echo \"${x!}\" | cat; cat | echo \"${x!}\" || echo next",
+    );
+    assert_eq!((&*stdout, status), ("next\n", 0));
+}
+
+/// 引用した値や、区切らない場所では、`*` はただの文字。
+#[test]
+fn patterns_in_values_are_plain_text_where_files_are_not_searched() {
+    let dir = temp_dir("plain_patterns");
+    let script = "x='*' y=$x; echo \"$x$y\" >$x; cat '*'; test '[' = \"[\"";
+    assert_eq!(run_in(&dir, script), ("**\n".into(), "".into(), 0));
+}
