@@ -179,6 +179,10 @@ fn change_dir(shell: &mut Shell, args: &[OsString]) -> Result<(), String> {
         [dir] if dir.as_bytes().starts_with(b"-") => {
             return Err(format!("{}: options are not supported yet", dir.display()));
         }
+        // 別の場所を探さずに移動すると、間違った場所に入るかもしれない。
+        [dir] if searches_cdpath(dir) && variable("CDPATH").is_ok() => {
+            return Err("CDPATH is not supported yet".into());
+        }
         [dir] => (dir.clone(), false),
         _ => return Err("too many arguments".into()),
     };
@@ -212,6 +216,14 @@ fn change_dir(shell: &mut Shell, args: &[OsString]) -> Result<(), String> {
         write(&line)?;
     }
     Ok(())
+}
+
+/// `cd` が CDPATH から探す名前か。`/`、`.`、`..` で始まるものは探さない。
+fn searches_cdpath(dir: &OsStr) -> bool {
+    !matches!(
+        dir.as_bytes().split(|&byte| byte == b'/').next(),
+        Some(b"" | b"." | b"..")
+    )
 }
 
 fn set_exported(variables: &mut Variables, name: &str, value: Vec<u8>) -> Result<(), ReadOnly> {

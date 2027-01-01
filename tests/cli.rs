@@ -391,6 +391,21 @@ fn cd_moves_the_shell_and_its_children() {
     );
 }
 
+/// CDPATH はまだ使えない。無視すると、別の場所に入ってしまう。
+#[test]
+fn cd_refuses_names_that_cdpath_would_search() {
+    let dir = temp_dir("cd_cdpath");
+    fs::create_dir(dir.join("sub")).unwrap();
+    let script =
+        "CDPATH=/usr\ncd sub\ncd ./sub && cd .. && cd \"$PWD\" && CDPATH= cd sub && echo ok\n";
+    let output = run(hermish().current_dir(&dir), script);
+    assert_eq!(
+        stderr(&output),
+        "hermish: line 2: cd: CDPATH is not supported yet\n"
+    );
+    assert_eq!(stdout(&output), "ok\n");
+}
+
 #[test]
 fn cd_dot_dot_leaves_a_symlink_the_way_it_was_entered() {
     let dir = temp_dir("cd_symlink");
