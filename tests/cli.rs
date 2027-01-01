@@ -146,6 +146,30 @@ fn unsupported_syntax_stops_a_script_before_it_runs_anything_wrong() {
     assert!(dir.join("keep").exists());
 }
 
+/// 1行目を見つからないコマンドとして流すと、囲まれた行が条件に関係なく実行される。
+#[test]
+fn unsupported_constructs_run_none_of_their_lines() {
+    let dir = temp_dir("constructs");
+    for script in [
+        "if false\nthen\nrm keep\nfi\n",
+        "while false\ndo\nrm keep\ndone\n",
+        "for x in\ndo\nrm keep\ndone\n",
+        "case a in\nb)\nrm keep\nesac\n",
+        "function f {\nrm keep\n}\n",
+        "{\nrm keep\n}\n",
+        "! true\nrm keep\n",
+        "HOME=/\nrm keep\n",
+        "set -e\nfalse\nrm keep\n",
+        "return\nrm keep\n",
+    ] {
+        fs::write(dir.join("keep"), "").unwrap();
+        let output = run(hermish().current_dir(&dir), script);
+        assert!(dir.join("keep").exists(), "ran rm: {script}");
+        assert_eq!(output.status.code(), Some(2), "{script}");
+        assert!(stderr(&output).contains("not supported yet"), "{script}");
+    }
+}
+
 #[test]
 fn arguments_are_rejected() {
     let output = run(hermish().args(["-c", "echo hi"]), "");

@@ -3,6 +3,7 @@
 use std::fs::File;
 use std::io::{self, ErrorKind, Read};
 use std::os::fd::AsFd;
+use std::{mem, ptr};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Input {
@@ -43,6 +44,37 @@ impl<R: Read> LineReader<R> {
                 Err(err) if err.kind() == ErrorKind::Interrupted => return Ok(Input::Interrupted),
                 Err(err) => return Err(err),
             }
+        }
+    }
+}
+
+/// 端末に届いていて、まだ読んでいない入力を捨てる。
+///
+/// 長い貼り付けは何回かに分かれて届くので、少しの間、何も来なくなるまで続ける。
+pub fn discard_typed_lines() {
+    const QUIET: libc::timeval = libc::timeval {
+        tv_sec: 0,
+        tv_usec: 30_000,
+    };
+    loop {
+        // SAFETY: fd_set はゼロで初期化してよく、渡すポインタはすべて有効。
+        let more = unsafe {
+            // 端末が切れると、ずっと「読める」ままになるので、そこでやめる。
+            if libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH) != 0 {
+                return;
+            }
+            let mut stdin: libc::fd_set = mem::zeroed();
+            libc::FD_SET(libc::STDIN_FILENO, &mut stdin);
+            libc::select(
+                libc::STDIN_FILENO + 1,
+                &mut stdin,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                &mut { QUIET },
+            )
+        };
+        if more <= 0 {
+            return;
         }
     }
 }

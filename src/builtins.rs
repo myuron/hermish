@@ -26,6 +26,29 @@ pub fn find(name: &OsStr) -> Option<Builtin> {
     }
 }
 
+/// まだ実装していない特殊組み込みか。
+///
+/// `set -e` や `return` を「見つからないコマンド」として流すと、止まるはずの続きを
+/// 実行してしまうので、未対応の構文と同じように扱う。
+pub fn is_unsupported_special(name: &OsStr) -> bool {
+    matches!(
+        name.as_bytes(),
+        b"." | b":"
+            | b"break"
+            | b"continue"
+            | b"eval"
+            | b"exec"
+            | b"export"
+            | b"readonly"
+            | b"return"
+            | b"set"
+            | b"shift"
+            | b"times"
+            | b"trap"
+            | b"unset"
+    )
+}
+
 /// `exit [n]`。n を省くと、直前のコマンドの終了ステータスで終わる。
 fn exit(shell: &mut Shell, args: &[OsString]) -> Flow {
     match args {

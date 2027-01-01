@@ -4,10 +4,11 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
-use std::{ptr, thread};
+use std::{fs, ptr, thread};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -19,6 +20,10 @@ struct Session {
 
 impl Session {
     fn start() -> Self {
+        Self::start_in(Path::new("."))
+    }
+
+    fn start_in(dir: &Path) -> Self {
         let (mut master, mut slave) = (0, 0);
         // SAFETY: 渡すポインタは有効で、使わない引数は NULL でよい。
         let result = unsafe {
@@ -36,6 +41,7 @@ impl Session {
 
         let mut command = Command::new(env!("CARGO_BIN_EXE_hermish"));
         command
+            .current_dir(dir)
             .stdin(Stdio::from(slave.try_clone().unwrap()))
             .stdout(Stdio::from(slave.try_clone().unwrap()))
             .stderr(Stdio::from(slave));
@@ -147,4 +153,19 @@ fn ctrl_c_stops_the_running_command_but_not_the_shell() {
     shell.expect("^C\r\n$ ");
     shell.send("exit\n");
     assert_eq!(shell.exit_code(), Some(128 + libc::SIGINT));
+}
+
+#[test]
+fn pasted_lines_after_unsupported_syntax_are_discarded() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("paste");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("keep"), "").unwrap();
+
+    let mut shell = Session::start_in(&dir);
+    shell.expect("$ ");
+    shell.send("if false\nthen\nrm keep\nfi\n");
+    shell.expect("not supported yet: `if`\r\n$ ");
+    shell.send("exit 6\n");
+    assert_eq!(shell.exit_code(), Some(6));
+    assert!(dir.join("keep").exists());
 }

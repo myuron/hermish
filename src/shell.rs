@@ -2,12 +2,13 @@
 
 use std::collections::HashMap;
 use std::ffi::OsString;
+use std::fmt::Display;
 use std::fs::File;
 use std::io::{self, IsTerminal, Write};
 
 use crate::builtins::{self, Flow};
 use crate::exec;
-use crate::input::{Input, LineReader};
+use crate::input::{self, Input, LineReader};
 use crate::parse;
 use crate::signals;
 
@@ -87,26 +88,37 @@ impl Shell {
         let command = match parse::parse(line) {
             Ok(Some(command)) => command,
             Ok(None) => return Flow::Continue,
-            Err(err) => {
-                eprintln!("hermish: {err}");
-                self.last_status = 2;
-                // 読めない行を飛ばして続きを実行すると危ないので、非対話なら終わる。
-                return if self.interactive {
-                    Flow::Continue
-                } else {
-                    Flow::Exit(2)
-                };
-            }
+            Err(err) => return self.reject(err),
         };
 
         if let Some(builtin) = builtins::find(&command.name) {
             return builtin(self, &command.args);
+        }
+        if builtins::is_unsupported_special(&command.name) {
+            return self.reject(format_args!(
+                "{}: not supported yet",
+                command.name.display()
+            ));
         }
 
         self.last_status = exec::run(self, &command);
         if self.interactive && self.last_status == 128 + libc::SIGINT as u8 {
             eprintln!();
         }
+        Flow::Continue
+    }
+
+    /// 正しく実行できない行を断る。
+    ///
+    /// 続きの行は、断った構文の一部かもしれない。単独で実行すると危ないので、対話で
+    /// なければ終わり、対話なら、貼り付けなどですでに届いている行を捨てる。
+    fn reject(&mut self, message: impl Display) -> Flow {
+        eprintln!("hermish: {message}");
+        self.last_status = 2;
+        if !self.interactive {
+            return Flow::Exit(2);
+        }
+        input::discard_typed_lines();
         Flow::Continue
     }
 }
