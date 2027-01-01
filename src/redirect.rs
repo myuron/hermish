@@ -38,7 +38,7 @@ enum Source {
 }
 
 /// 書かれた順に、語を展開する。
-pub fn expand(shell: &Shell, redirects: &[Redirect]) -> Result<Vec<Action>, expand::Error> {
+pub fn expand(shell: &mut Shell, redirects: &[Redirect]) -> Result<Vec<Action>, expand::Error> {
     let actions = redirects.iter();
     actions
         .map(|redirect| Action::new(shell, redirect))
@@ -46,7 +46,7 @@ pub fn expand(shell: &Shell, redirects: &[Redirect]) -> Result<Vec<Action>, expa
 }
 
 impl Action {
-    fn new(shell: &Shell, redirect: &Redirect) -> Result<Self, expand::Error> {
+    fn new(shell: &mut Shell, redirect: &Redirect) -> Result<Self, expand::Error> {
         let (default, source) = match &redirect.target {
             RedirectTarget::HereDoc(here_doc) => {
                 (0, Source::HereDoc(expand::here_doc(shell, here_doc)?))

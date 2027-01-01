@@ -358,6 +358,7 @@ impl Parser<'_> {
         let mut command = SimpleCommand::default();
         let mut redirects = Vec::new();
         let mut span: Option<Span> = None;
+        let mut declares = false;
         loop {
             let new = if let Some(redirect) = self.redirect()? {
                 let span = redirect.span;
@@ -370,9 +371,16 @@ impl Parser<'_> {
                 if command.words.is_empty() {
                     match word.into_assignment() {
                         Ok(assignment) => command.assignments.push(assignment),
-                        Err(word) => command.words.push(word),
+                        Err(word) => {
+                            declares = is_declaration_utility(&word);
+                            command.words.push(word);
+                        }
                     }
                 } else {
+                    let mut word = word;
+                    if declares {
+                        word.mark_assignment();
+                    }
                     command.words.push(word);
                 }
                 span
@@ -551,6 +559,13 @@ fn redirect_op(operator: Operator) -> Option<RedirectKind> {
         Operator::DoubleLess | Operator::DoubleLessDash => RedirectKind::HereDoc,
         _ => return None,
     })
+}
+
+/// 引数を、代入と同じように展開するコマンドか。展開したあとの名前は調べない
+/// (XCU 2.9.1.1)。
+fn is_declaration_utility(name: &Word) -> bool {
+    let name = name.without_quotes();
+    matches!(name.as_deref(), Some(b"export" | b"readonly"))
 }
 
 fn join(first: Span, last: Span) -> Span {

@@ -3,6 +3,7 @@
 //! `support::check` を通ったものだけを受け取る。
 
 use std::ffi::OsString;
+use std::fmt::Display;
 use std::io::{self, ErrorKind};
 use std::os::fd::OwnedFd;
 
@@ -85,9 +86,7 @@ fn connected(shell: &mut Shell, commands: &[Command]) -> Flow {
                 }
             }
         }
-        let started = Simple::new(shell, command)
-            .map_err(NotStarted::from)
-            .and_then(|command| launch(shell, &command, &mut ends));
+        let started = launch(shell, |shell| start_part(shell, command, &mut ends));
         children.push(started);
         input = ends.next;
     }
@@ -130,28 +129,25 @@ struct Simple<'a> {
 }
 
 impl<'a> Simple<'a> {
-    fn new(shell: &Shell, command: &'a Command) -> Result<Self, Fatal> {
+    fn new(shell: &mut Shell, command: &'a Command) -> Result<Self, Fatal> {
         let CommandKind::Simple(simple) = &command.kind else {
             unreachable!("support::check() rejects other commands");
         };
-        let fatal = |err| {
-            shell.error(err);
-            Fatal
-        };
-        let words = expand::words(shell, &simple.words).map_err(fatal)?;
+        let words = expand::words(shell, &simple.words).map_err(|err| Fatal::report(shell, err))?;
         let builtin = words.first().and_then(|name| builtins::find(name));
         // `support::check` には、展開したあとの名前はわからない。
         if let Some(name) = words.first()
             && builtin.is_none()
             && builtins::is_unsupported(name)
         {
-            shell.error(format_args!("{}: not supported yet", name.display()));
-            return Err(Fatal);
+            let message = format_args!("{}: not supported yet", name.display());
+            return Err(Fatal::report(shell, message));
         }
+        let redirects = redirect::expand(shell, &command.redirects);
         Ok(Simple {
             builtin,
             words,
-            redirects: redirect::expand(shell, &command.redirects).map_err(fatal)?,
+            redirects: redirects.map_err(|err| Fatal::report(shell, err))?,
             assignments: &simple.assignments,
         })
     }
@@ -168,7 +164,7 @@ fn command(shell: &mut Shell, command: &Command) -> Flow {
         return shell.fatal(FATAL.status());
     };
     if command.is_external() {
-        let ended = match launch(shell, &command, &mut Ends::default()) {
+        let ended = match launch(shell, |shell| start(shell, &command, &mut Ends::default())) {
             Ok(pid) => process::wait(pid),
             Err(NotStarted::Ended(ended)) => ended,
             Err(NotStarted::Fatal) => return shell.fatal(FATAL.status()),
@@ -214,6 +210,13 @@ fn run_here(shell: &mut Shell, command: &Simple) -> Flow {
 /// 代入か展開の誤り。もう知らせてある。対話でないシェルは終わる(XCU 2.8.1)。
 struct Fatal;
 
+impl Fatal {
+    fn report(shell: &Shell, message: impl Display) -> Self {
+        shell.error(message);
+        Fatal
+    }
+}
+
 /// 左から順に代入する。あとの値では、前に代入した変数を使える。
 ///
 /// `set` が `set_temporarily` なら、終わったら `end_temporary` を呼ぶこと。
@@ -223,17 +226,8 @@ fn assign(
     set: fn(&mut Variables, &str, Vec<u8>) -> Result<(), ReadOnly>,
 ) -> Result<(), Fatal> {
     for Assignment { name, value, .. } in assignments {
-        let value = match expand::value(shell, value) {
-            Ok(value) => value,
-            Err(err) => {
-                shell.error(err);
-                return Err(Fatal);
-            }
-        };
-        if let Err(err) = set(&mut shell.variables, name, value) {
-            shell.error(err);
-            return Err(Fatal);
-        }
+        let value = expand::value(shell, value).map_err(|err| Fatal::report(shell, err))?;
+        set(&mut shell.variables, name, value).map_err(|err| Fatal::report(shell, err))?;
     }
     Ok(())
 }
@@ -274,11 +268,11 @@ impl NotStarted {
 ///
 /// Ctrl-C は、そのとき動いているプロセスにしか届かない。始める前か途中で押されたら、
 /// まだ始めていないコマンドは始めず、見逃したかもしれないコマンドには送り直す。
-fn launch(shell: &mut Shell, command: &Simple, ends: &mut Ends) -> Started {
+fn launch(shell: &mut Shell, start: impl FnOnce(&mut Shell) -> Started) -> Started {
     if signals::interrupted() {
         return Err(Ended::Signaled(libc::SIGINT).into());
     }
-    let started = start(shell, command, ends);
+    let started = start(shell);
     if let Ok(pid) = started
         && signals::interrupted()
     {
@@ -287,7 +281,23 @@ fn launch(shell: &mut Shell, command: &Simple, ends: &mut Ends) -> Started {
     started
 }
 
-/// `ends` のうち、`next` だけを残して閉じる。
+/// パイプラインの中の1つのコマンドを始める。`ends` のうち、`next` だけを残して閉じる。
+fn start_part(shell: &mut Shell, command: &Command, ends: &mut Ends) -> Started {
+    if !expand::assigns(command) {
+        let command = Simple::new(shell, command)?;
+        return start(shell, &command, ends);
+    }
+    let run = |shell: &mut Shell, ends| match Simple::new(shell, command) {
+        Ok(command) => run_in_child(shell, &command, ends),
+        Err(Fatal) => FATAL,
+    };
+    fork(shell, ends, run).map_err(|err| {
+        shell.error(format_args!("cannot fork: {}", describe(&err)));
+        FAILED.into()
+    })
+}
+
+/// 展開を終えたコマンドを始める。`ends` のうち、`next` だけを残して閉じる。
 fn start(shell: &mut Shell, command: &Simple, ends: &mut Ends) -> Started {
     let in_pipeline = ends.input.is_some() || ends.output.is_some();
     let fork = !command.is_external()
@@ -296,17 +306,9 @@ fn start(shell: &mut Shell, command: &Simple, ends: &mut Ends) -> Started {
         || in_pipeline && !command.assignments.is_empty()
         || in_pipeline && redirect::needs_own_process(&command.redirects);
     if fork {
-        return match process::fork() {
-            Ok(Some(pid)) => {
-                (ends.input, ends.output) = (None, None);
-                Ok(pid)
-            }
-            Ok(None) => {
-                let ended = run_in_child(shell, command, std::mem::take(ends));
-                process::exit(ended.status())
-            }
-            Err(err) => Err(cannot_execute(shell, command, &err).into()),
-        };
+        let run = |shell: &mut Shell, ends| run_in_child(shell, command, ends);
+        let started = self::fork(shell, ends, run);
+        return started.map_err(|err| cannot_execute(shell, command, &err).into());
     }
 
     // 子プロセスが始まれば、パイプもリダイレクト先も、シェルはもう使わない。開いたまま
@@ -316,6 +318,24 @@ fn start(shell: &mut Shell, command: &Simple, ends: &mut Ends) -> Started {
     let image = prepare(shell, command)?;
     let started = image.spawn();
     started.map_err(|err| cannot_execute(shell, command, &err).into())
+}
+
+/// 子プロセスで `run` を動かし、その結果で終わらせる。
+fn fork(
+    shell: &mut Shell,
+    ends: &mut Ends,
+    run: impl FnOnce(&mut Shell, Ends) -> Ended,
+) -> io::Result<libc::pid_t> {
+    match process::fork()? {
+        Some(pid) => {
+            (ends.input, ends.output) = (None, None);
+            Ok(pid)
+        }
+        None => {
+            let ended = run(shell, std::mem::take(ends));
+            process::exit(ended.status())
+        }
+    }
 }
 
 /// `fork` した子プロセスの側。

@@ -205,7 +205,11 @@ impl Parser<'_> {
             },
             _ => self.span(start..start),
         };
-        Word { parts, span }
+        Word {
+            parts,
+            span,
+            is_assignment: false,
+        }
     }
 
     fn backslash(&mut self, context: Context, parts: &mut Parts) {
@@ -593,14 +597,14 @@ impl Word {
         }) = self.parts.first()
             && text[0] == b'~'
         {
-            self.split_tildes(0, false);
+            self.split_tildes(0, 0, false);
         }
     }
 
-    /// 最初の部品の `from` から後ろを見て、`~` をチルダ展開にする。
+    /// 最初の部品の `value` から後ろを見て、`~` をチルダ展開にする。`start` より前は捨てる。
     ///
     /// 代入では、値の先頭だけでなく、`:` の直後でも展開する。
-    fn split_tildes(&mut self, from: usize, assignment: bool) {
+    fn split_tildes(&mut self, start: usize, value: usize, assignment: bool) {
         let count = self.parts.len();
         let mut parts = Vec::with_capacity(count + 2);
         for (i, part) in mem::take(&mut self.parts).into_iter().enumerate() {
@@ -608,9 +612,8 @@ impl Word {
                 parts.push(part);
                 continue;
             };
-            let first = if i == 0 { from } else { 0 };
-            // ここまでは、もう部品にした。
-            let mut done = first;
+            // `done` までは、もう部品にした。
+            let (mut done, first) = if i == 0 { (start, value) } else { (0, 0) };
             for start in first..text.len() {
                 let can_start = match start == first {
                     true => i == 0,
@@ -640,26 +643,76 @@ impl Word {
         self.parts = parts;
     }
 
-    /// `名前=値` の形なら、代入にする。違えば、そのまま返す。
-    pub(super) fn into_assignment(mut self) -> std::result::Result<Assignment, Word> {
+    /// 代入の値の `value` から後ろで、チルダを展開する。`start` より前は捨てる。
+    ///
+    /// 引用符の外の `${x-...}` の中も、代入の値の続きなので、`:` の直後でも展開する。
+    fn assignment_tildes(&mut self, start: usize, value: usize) {
+        self.split_tildes(start, value, true);
+        for part in &mut self.parts {
+            if let PartKind::Parameter(expansion) = &mut part.kind
+                && let ParameterOp::Substitute { word, .. } = &mut expansion.op
+            {
+                word.unmark_tilde();
+                word.assignment_tildes(0, 0);
+            }
+        }
+    }
+
+    /// `mark_tilde` でチルダ展開にした先頭を、元の文字列に戻す。
+    fn unmark_tilde(&mut self) {
         let Some(WordPart {
-            kind: PartKind::Literal(text),
+            kind: PartKind::Tilde(user),
             span,
         }) = self.parts.first()
         else {
-            return Err(self);
+            return;
         };
-        let Some(equals) = text.iter().position(|&byte| byte == b'=') else {
-            return Err(self);
-        };
-        if !is_name(&text[..equals]) {
-            return Err(self);
+        let (mut text, mut span) = ([b"~", &user[..]].concat(), *span);
+        let mut merged = 1;
+        if let Some(WordPart {
+            kind: PartKind::Literal(rest),
+            span: last,
+        }) = self.parts.get(1)
+        {
+            text.extend(rest);
+            span.end = last.end;
+            merged = 2;
         }
+        let literal = WordPart {
+            kind: PartKind::Literal(text),
+            span,
+        };
+        self.parts.splice(..merged, [literal]);
+    }
+
+    /// `名前=値` の形なら、値のチルダを代入と同じように展開する語にする。
+    pub(super) fn mark_assignment(&mut self) {
+        if let Some((_, _, equals)) = self.assignment() {
+            self.is_assignment = true;
+            self.assignment_tildes(0, equals + 1);
+        }
+    }
+
+    /// `名前=値` の形なら、最初の部品と、その中の `=` の位置。
+    fn assignment(&self) -> Option<(&[u8], Span, usize)> {
+        let part = self.parts.first()?;
+        let PartKind::Literal(text) = &part.kind else {
+            return None;
+        };
+        let equals = text.iter().position(|&byte| byte == b'=')?;
+        is_name(&text[..equals]).then_some((text, part.span, equals))
+    }
+
+    /// `名前=値` の形なら、代入にする。違えば、そのまま返す。
+    pub(super) fn into_assignment(mut self) -> std::result::Result<Assignment, Word> {
+        let Some((text, span, equals)) = self.assignment() else {
+            return Err(self);
+        };
 
         let name = into_name(text[..equals].to_vec());
         let whole = self.span;
-        let start = span_within(*span, text, equals + 1..text.len()).start;
-        self.split_tildes(equals + 1, true);
+        let start = span_within(span, text, equals + 1..text.len()).start;
+        self.assignment_tildes(equals + 1, equals + 1);
         self.span.start = start;
         Ok(Assignment {
             name,

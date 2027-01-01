@@ -20,7 +20,8 @@ fn output_of(script: &str) -> String {
         dir
     });
     let path = format!("{}:/usr/bin:/bin", dir.display());
-    let output = run(hermish().env("PATH", path), script);
+    // 文字の数え方が、テストを動かす環境で変わらないようにする。
+    let output = run(hermish().env("PATH", path).env("LC_ALL", "C"), script);
     assert_eq!(stderr(&output), "", "{script}");
     assert_eq!(output.status.code(), Some(0), "{script}");
     stdout(&output).into()
@@ -138,6 +139,214 @@ fn set_lists_the_variables() {
     );
 }
 
+/// `${x-word}` などの、8つの形(XCU 2.6.2 の表)。
+#[test]
+fn substitutions_depend_on_whether_the_parameter_is_set() {
+    check(&[
+        (
+            "x=1 e=; p \"${x-w}\" \"${e-w}\" \"${n-w}\" \"${x:-w}\" \"${e:-w}\" \"${n:-w}\"",
+            "<1><><w><1><w><w>\n",
+        ),
+        (
+            "x=1 e=; p \"${x+w}\" \"${e+w}\" \"${n+w}\" \"${x:+w}\" \"${e:+w}\" \"${n:+w}\"",
+            "<w><w><><w><><>\n",
+        ),
+        (
+            "x=1 e=; p \"${x=w}\" \"${e=w}\" \"${n=w}\"; p \"$x\" \"$e\" \"$n\"",
+            "<1><><w>\n<1><><w>\n",
+        ),
+        (
+            "x=1 e=; p \"${x:=w}\" \"${e:=w}\" \"${n:=w}\"; p \"$x\" \"$e\" \"$n\"",
+            "<1><w><w>\n<1><w><w>\n",
+        ),
+        ("x=1 e=; p \"${x?w}\" \"${e?w}\" \"${x:?w}\"", "<1><><1>\n"),
+        // 使わない語は、展開しない。
+        (
+            "x=1; p ${x-${y=2}} ${z+${y=2}} \"$y\" ${x-${a!}}",
+            "<1><><1>\n",
+        ),
+        ("x=1; p ${n-${x+$x$x}}", "<11>\n"),
+        ("set a; p ${1-w} ${2-w} ${#-w} ${?:+w}", "<a><w><1><w>\n"),
+    ]);
+}
+
+/// 代わりの語も、引用符の外では単語分割をする。
+#[test]
+fn substituted_words_are_split_unless_quoted() {
+    check(&[
+        (
+            "p ${n-a  'b  c' d\"e  f\"} \"${n-a  'b'}\"",
+            "<a><b  c><de  f><a  'b'>\n",
+        ),
+        ("IFS=b; p ${n-abc} x${n-b}y", "<a><c><x><y>\n"),
+        (
+            "p ${n=a  b} \"$n\"; y=${m-a  b}; p \"$y\"",
+            "<a><b><a  b>\n<a  b>\n",
+        ),
+        ("p ${n-} ${n-''} \"${n-}\" \"${n+a}\"", "<><><>\n"),
+        (
+            "set a 'b c'; p ${1+\"$@\"} \"${1+x$@}\" ${1+$@}",
+            "<a><b c><xa><b c><a><b><c>\n",
+        ),
+        (
+            "p ${1+\"$@\"} ${@-none} \"${@:-none}\"; set ''; p \"${@-none}\" \"${*:-none}\"",
+            "<none><none>\n<><none>\n",
+        ),
+        (
+            "set '' ''; p \"${@:-w}\" \"${*:-w}\"; IFS=; p \"${@:-w}\" \"${*:-w}\"",
+            "<><>< >\n<><><w>\n",
+        ),
+        ("cat <<E\n${n-a \"b\" 'c'} ${n+x}.\nE", "a b 'c' .\n"),
+    ]);
+}
+
+/// `${x%word}` などの4つ。パターンの細かい規則は `src/pattern.rs` で確かめている。
+#[test]
+fn patterns_remove_a_prefix_or_a_suffix() {
+    check(&[
+        (
+            "x=a/b.c.d; p ${x#*/} ${x##*.} ${x%.*} ${x%%.*} ${x#z} \"${n#a}\" ${x%}",
+            "<b.c.d><d><a/b.c><a/b><a/b.c.d><><a/b.c.d>\n",
+        ),
+        // 全体を囲む引用符は、パターンには効かない(XCU 2.6.2)。
+        (
+            "x='a*b'; p \"${x#*}\" \"${x#\"*\"}\" \"${x#a\\*}\" ${x%\"*b\"}",
+            "<a*b><a*b><b><a>\n",
+        ),
+        // 展開した値は、引用しなければパターンになる。
+        (
+            "x='a*b' y='*'; p \"${x%$y}\" \"${x%%$y}\" \"${x#a\"$y\"}\"; y='\\*b'; p \"${x%$y}\"",
+            "<a*b><><b>\n<a>\n",
+        ),
+        (
+            "x='a b  c'; p ${x#a} \"${x#a}\"; IFS=:; x=a:b:c; p ${x#a}",
+            "<b><c>< b  c>\n<><b><c>\n",
+        ),
+        (
+            "set a.b c.d; p ${1%.*} \"${@%.*}\" \"${*#*.}\"; x=日本; p ${x%?} | od -An -tx1 | tr -d ' \\n'",
+            "<a><a><c><b d>\n3ce697a5e69c3e0a",
+        ),
+        ("LC_ALL=C.UTF-8; x=日本; p ${x%?} ${x#日}", "<日><本>\n"),
+        (
+            "x=ab; p ${x%${n=b}} $n; p ${x#${m=a}} | cat; p \"$m\"",
+            "<a><b>\n<b>\n<>\n",
+        ),
+    ]);
+}
+
+#[test]
+fn a_tilde_is_a_home_directory() {
+    let dir = temp_dir("tilde");
+    for (script, expected) in [
+        (
+            "HOME='/a  *'; p ~ ~/b ~b/~ '~' \\~ \"~\" a~ ~\"b\"",
+            "</a  *></a  */b><~b/~><~><~><~><a~><~b>\n",
+        ),
+        (
+            "HOME=/a; x=~:~/b:c~:\"~\"; p $x; p a=~ ${n-~} ${n-a~} \"${n-~}\"",
+            "</a:/a/b:c~:~>\n<a=~></a><a~><~>\n",
+        ),
+        (
+            "HOME=/a/; p ~ ~/b; HOME=/; p ~ ~/b ~/; HOME=; p ~ ~/b",
+            "</a/></a/b>\n</></b></>\n<></b>\n",
+        ),
+        (
+            "unset HOME; p ~ ~/a ~no-such-user/a",
+            "<~><~/a><~no-such-user/a>\n",
+        ),
+        (
+            "x='~'; p $x; HOME=/a; p ${n=~} $n; x=/a/b; p ${x#~}",
+            "<~>\n</a></a>\n</b>\n",
+        ),
+        ("HOME=/a; cat <<E\n~ ${n-~}\nE", "~ ~\n"),
+        (
+            "HOME=/a; export x=${n-~:~/b}:~; p \"$x\"; x=${n-b:~}; p \"$x\"",
+            "</a:/a/b:/a>\n<b:/a>\n",
+        ),
+    ] {
+        assert_eq!(output_of(script), expected, "{script}");
+    }
+    // どのシステムにもある利用者。場所はシステムによって違う。
+    let root = if cfg!(target_os = "macos") {
+        "/var/root"
+    } else {
+        "/root"
+    };
+    assert_eq!(
+        output_of("p ~root ~root/a"),
+        format!("<{root}><{root}/a>\n")
+    );
+
+    fs::create_dir(dir.join("sub")).unwrap();
+    let script = "HOME=$PWD/sub; echo a >~/f; cat sub/f";
+    assert_eq!(run_in(&dir, script), ("a\n".into(), "".into(), 0));
+}
+
+/// `export` と `readonly` の引数は、代入と同じように展開する(XCU 2.9.1.1)。
+#[test]
+fn arguments_of_declaration_utilities_are_expanded_as_assignments() {
+    check(&[
+        (
+            "v='a  b' HOME=/h; export x=$v:~ y=\"$v\"c; printenv x; printenv y",
+            "a  b:/h\na  bc\n",
+        ),
+        (
+            "HOME=/h; 'ex'port x=~ y=z~:~/a; p \"$x\" \"$y\"",
+            "</h><z~:/h/a>\n",
+        ),
+        (
+            "v='a  b*'; readonly x=$v y=*; p \"$x\" \"$y\"",
+            "<a  b*><*>\n",
+        ),
+        (
+            "v='x y'; export $v; x=1 y=2; printenv x; printenv y",
+            "1\n2\n",
+        ),
+        // ほかのコマンドの引数は、普通に展開する。
+        ("v='a b' HOME=/h; p x=$v x=~", "<x=a><b><x=~>\n"),
+    ]);
+}
+
+#[test]
+fn length_counts_characters() {
+    check(&[
+        (
+            "x=abc; p ${#x} ${#n} \"${#x}\" ${#}; set a bb; p ${#2} ${#@} ${#*} $#",
+            "<3><0><3><0>\n<2><2><2><2>\n",
+        ),
+        (
+            "LC_ALL=C.UTF-8; x=日本語; p ${#x}; LC_ALL=C; p ${#x}",
+            "<3>\n<9>\n",
+        ),
+    ]);
+}
+
+/// 展開の中の代入は残る。パイプラインの中では、シェルに残らない(XCU 2.13)。
+#[test]
+fn assignments_in_expansions_stay_in_their_environment() {
+    check(&[
+        (": ${n=1}; p $n", "<1>\n"),
+        ("p ${n=1} >${m=/dev/null}; p $n $m", "<1></dev/null>\n"),
+        ("x=${n=1} p; p $n", "\n<1>\n"),
+        (
+            "p ${n=1} $n | cat; : | p ${n=2} | cat; p \"$n\"",
+            "<1><1>\n<2>\n<>\n",
+        ),
+        (
+            "p a >${n=/dev/null} | cat; x=${n=1} p | cat; p \"$n\"",
+            "\n<>\n",
+        ),
+        (
+            "p \"a${n=1}\" ${m-\"${n=1}\"} | cat; p \"$n\"",
+            "<a1><1>\n<>\n",
+        ),
+        ("cat <<E | cat; p \"$n\"\n${n=1}\nE", "1\n<>\n"),
+        ("cat <<E; p \"$n\"\n${n=1}\nE", "1\n<1>\n"),
+        // 一時的な代入をしている変数でも、シェルの変数を変える。
+        ("n= x=${n:=1} sh -c 'echo $n$x'; p $n", "11\n<1>\n"),
+    ]);
+}
+
 /// 単語分割(XCU 2.6.5)。細かい規則は `src/split.rs` で確かめている。
 #[test]
 fn unquoted_values_are_split() {
@@ -179,6 +388,8 @@ fn special_parameters_describe_the_shell() {
             "<1>\n<3>\n<9>\n",
         ),
     ]);
+    let output = run(hermish().env("LINENO", "9"), "echo $LINENO\n");
+    assert_eq!(stdout(&output), "1\n");
     let output = run(&mut hermish(), "echo $0 $PPID\n");
     let parent = std::process::id();
     let name = env!("CARGO_BIN_EXE_hermish");
@@ -225,6 +436,12 @@ fn an_expansion_error_ends_the_shell() {
         ("x=${x!} rm keep", "${x!}: bad substitution"),
         ("x=${x!}", "${x!}: bad substitution"),
         ("cat <<E\n${x!}\nE", "${x!}: bad substitution"),
+        ("rm keep ${n?}", "n: parameter not set"),
+        ("n=; rm keep ${n:?}", "n: parameter not set or empty"),
+        ("m=1; rm keep ${n?a  '$m' $m}", "n: a  $m 1"),
+        ("rm keep ${1=a}", "1: cannot be assigned"),
+        ("rm keep ${@=a}", "@: cannot be assigned"),
+        ("readonly n; rm keep ${n=1}", "n: is read-only"),
         // 展開したあとで、まだできないことがわかるもの。
         (
             "x='k*'; rm $x",
@@ -247,8 +464,11 @@ fn an_expansion_error_ends_the_shell() {
         assert!(dir.join("keep").exists(), "ran rm: {script}");
     }
     // パイプラインの中では、そのコマンドが終わるだけ。
-    let (stdout, _, status) = run_in(&dir, "echo ${x!} | cat; cat | echo ${x!} || echo next");
-    assert_eq!((&*stdout, status), ("next\n", 0));
+    for bad in ["${x!}", "${x?}", "${1=a}"] {
+        let script = format!("echo {bad} | cat; cat | echo {bad} || echo next");
+        let (stdout, _, status) = run_in(&dir, &script);
+        assert_eq!((&*stdout, status), ("next\n", 0), "{script}");
+    }
 }
 
 /// 引用した値や、区切らない場所では、`*` はただの文字。
