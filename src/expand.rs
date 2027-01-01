@@ -8,9 +8,11 @@ use std::fmt;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
 use hermish::syntax::ast::{
-    HereDoc, Parameter, ParameterExpansion, PartKind, SpecialParameter, Word, WordPart,
+    Command, CommandKind, HereDoc, Parameter, ParameterExpansion, ParameterOp, PartKind,
+    RedirectTarget, SpecialParameter, Substitute, Word, WordPart,
 };
 
+use crate::characters::Encoding;
 use crate::message;
 use crate::shell::Shell;
 use crate::split::{Fields, Separators};
@@ -28,7 +30,7 @@ impl fmt::Display for Error {
 type Result<T> = std::result::Result<T, Error>;
 
 /// コマンド名と引数。1つの語が、0個や2個以上になることもある。
-pub fn words(shell: &Shell, words: &[Word]) -> Result<Vec<OsString>> {
+pub fn words(shell: &mut Shell, words: &[Word]) -> Result<Vec<OsString>> {
     let mut fields = Vec::with_capacity(words.len());
     for word in words {
         // ほとんどの語には、引用も展開もない。
@@ -37,31 +39,31 @@ pub fn words(shell: &Shell, words: &[Word]) -> Result<Vec<OsString>> {
             continue;
         }
         let mut output = Output::new(Context::Fields);
-        parts(shell, &word.parts, false, &mut output)?;
+        parts(shell, &word.parts, Style::Written, &mut output)?;
         fields.append(&mut output.into_fields()?);
     }
     Ok(fields)
 }
 
 /// リダイレクト先のように、いつも1つの文字列になる語。
-pub fn word(shell: &Shell, word: &Word) -> Result<OsString> {
+pub fn word(shell: &mut Shell, word: &Word) -> Result<OsString> {
     value(shell, word).map(OsString::from_vec)
 }
 
 /// 代入する値。
-pub fn value(shell: &Shell, word: &Word) -> Result<Vec<u8>> {
+pub fn value(shell: &mut Shell, word: &Word) -> Result<Vec<u8>> {
     if let Some(text) = word.as_literal() {
         return Ok(text.to_vec());
     }
     let mut output = Output::new(Context::Single);
-    parts(shell, &word.parts, false, &mut output)?;
+    parts(shell, &word.parts, Style::Written, &mut output)?;
     Ok(output.into_value())
 }
 
 /// ヒアドキュメントの本文。`"..."` の中と同じように展開する。
-pub fn here_doc(shell: &Shell, here_doc: &HereDoc) -> Result<Vec<u8>> {
+pub fn here_doc(shell: &mut Shell, here_doc: &HereDoc) -> Result<Vec<u8>> {
     let mut output = Output::new(Context::Single);
-    parts(shell, &here_doc.body().parts, true, &mut output)?;
+    parts(shell, &here_doc.body().parts, Style::Quoted, &mut output)?;
     Ok(output.into_value())
 }
 
@@ -124,16 +126,31 @@ impl Output {
     }
 }
 
-/// `quoted` は、`"..."` かヒアドキュメントの中か。
-fn parts(shell: &Shell, parts: &[WordPart], quoted: bool, output: &mut Output) -> Result<()> {
+/// 引用符のない文字列を、どう扱うか。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Style {
+    /// 語に書いたまま。単語分割はしない。
+    Written,
+    /// `"..."` かヒアドキュメントの中。
+    Quoted,
+    /// 引用符の外の `${x-...}` の中。展開した値と同じように、単語分割をする。
+    Substituted,
+}
+
+fn parts(shell: &mut Shell, parts: &[WordPart], style: Style, output: &mut Output) -> Result<()> {
     for part in parts {
         match &part.kind {
-            PartKind::Literal(text) if quoted => output.quoted(text),
-            PartKind::Literal(text) => output.literal(text),
+            PartKind::Literal(text) => match style {
+                Style::Written => output.literal(text),
+                Style::Quoted => output.quoted(text),
+                Style::Substituted => output.expanded(shell, text, false),
+            },
             PartKind::Quoted(text) => output.quoted(text),
             PartKind::DoubleQuoted(inner) if inner.is_empty() => output.quoted(b""),
-            PartKind::DoubleQuoted(inner) => self::parts(shell, inner, true, output)?,
-            PartKind::Parameter(expansion) => parameter(shell, expansion, quoted, output),
+            PartKind::DoubleQuoted(inner) => self::parts(shell, inner, Style::Quoted, output)?,
+            PartKind::Parameter(expansion) => {
+                parameter(shell, expansion, style == Style::Quoted, output)?;
+            }
             PartKind::BadSubstitution(source) => {
                 let source = message::name(OsStr::from_bytes(source));
                 return Err(Error(format!("{source}: bad substitution")));
@@ -146,17 +163,114 @@ fn parts(shell: &Shell, parts: &[WordPart], quoted: bool, output: &mut Output) -
     Ok(())
 }
 
-fn parameter(shell: &Shell, expansion: &ParameterExpansion, quoted: bool, output: &mut Output) {
-    let is_star = match expansion.parameter {
-        Parameter::Special(SpecialParameter::At) => false,
-        Parameter::Special(SpecialParameter::Star) => true,
-        _ => {
-            let value = lookup(shell, &expansion.parameter);
-            output.expanded(shell, &value.unwrap_or_default(), quoted);
-            return;
+/// パラメータの展開(XCU 2.6.2)。
+fn parameter(
+    shell: &mut Shell,
+    expansion: &ParameterExpansion,
+    quoted: bool,
+    output: &mut Output,
+) -> Result<()> {
+    let parameter = &expansion.parameter;
+    match &expansion.op {
+        ParameterOp::Value => value_of(shell, parameter, quoted, output),
+        ParameterOp::Length => {
+            let length = length(shell, parameter).to_string();
+            output.expanded(shell, length.as_bytes(), quoted);
         }
-    };
-    positional(shell, is_star, quoted, output);
+        ParameterOp::Substitute {
+            kind,
+            or_empty,
+            word,
+        } => {
+            let usable = match is_empty(shell, parameter) {
+                None => false,
+                Some(is_empty) => !(*or_empty && is_empty),
+            };
+            let replacement = match (kind, usable) {
+                (Substitute::Default, false) | (Substitute::Alternative, true) => &word.parts[..],
+                // 何にも置き換わらない。引用符の中なら、空の語になる。
+                (Substitute::Alternative, false) => &[],
+                (Substitute::Error, false) => {
+                    let message = match word.parts.is_empty() {
+                        false => value(shell, word)?,
+                        true if *or_empty => b"parameter not set or empty".to_vec(),
+                        true => b"parameter not set".to_vec(),
+                    };
+                    let message = String::from_utf8_lossy(&message);
+                    return Err(Error(format!("{parameter}: {message}")));
+                }
+                (Substitute::Assign, false) => {
+                    let Parameter::Variable(name) = parameter else {
+                        return Err(Error(format!("{parameter}: cannot be assigned")));
+                    };
+                    let value = value(shell, word)?;
+                    let set = shell.variables.set(name, value);
+                    set.map_err(|err| Error(err.to_string()))?;
+                    value_of(shell, parameter, quoted, output);
+                    return Ok(());
+                }
+                (Substitute::Default | Substitute::Error | Substitute::Assign, true) => {
+                    value_of(shell, parameter, quoted, output);
+                    return Ok(());
+                }
+            };
+            let style = match quoted {
+                true => Style::Quoted,
+                false => Style::Substituted,
+            };
+            if quoted && replacement.is_empty() {
+                output.quoted(b"");
+            }
+            parts(shell, replacement, style, output)?;
+        }
+        ParameterOp::Remove { .. } => unreachable!("support::check() rejects this form"),
+    }
+    Ok(())
+}
+
+/// 値をそのまま足す。
+fn value_of(shell: &Shell, parameter: &Parameter, quoted: bool, output: &mut Output) {
+    match parameter {
+        Parameter::Special(SpecialParameter::At) => positional(shell, false, quoted, output),
+        Parameter::Special(SpecialParameter::Star) => positional(shell, true, quoted, output),
+        _ => {
+            let value = lookup(shell, parameter).unwrap_or_default();
+            output.expanded(shell, &value, quoted);
+        }
+    }
+}
+
+/// 値が空か。未設定なら `None`。
+fn is_empty(shell: &Shell, parameter: &Parameter) -> Option<bool> {
+    match parameter {
+        // 規格では決まっていない。dash や bash と同じく、展開した結果が空の語1つになるか
+        // で考える。
+        Parameter::Special(special @ (SpecialParameter::At | SpecialParameter::Star)) => {
+            let values = &shell.positional;
+            let joined = *special == SpecialParameter::Star
+                && Separators::new(&shell.variables).first().is_empty();
+            match values.len() {
+                0 => None,
+                1 => Some(values[0].is_empty()),
+                _ => Some(joined && values.iter().all(|value| value.is_empty())),
+            }
+        }
+        _ => lookup(shell, parameter).map(|value| value.is_empty()),
+    }
+}
+
+/// 値の文字数。`${#@}` と `${#*}` は規格では決まっておらず、bash と同じく個数にする。
+fn length(shell: &Shell, parameter: &Parameter) -> usize {
+    match parameter {
+        Parameter::Special(SpecialParameter::At | SpecialParameter::Star) => shell.positional.len(),
+        _ => {
+            let value = lookup(shell, parameter).unwrap_or_default();
+            match value.is_ascii() {
+                true => value.len(),
+                false => Encoding::of(&shell.variables).split(&value).count(),
+            }
+        }
+    }
 }
 
 /// `$@` と `$*`(XCU 2.5.2)。
@@ -179,6 +293,7 @@ fn positional(shell: &Shell, is_star: bool, quoted: bool, output: &mut Output) {
     let values: Vec<&[u8]> = shell.positional.iter().map(|v| v.as_bytes()).collect();
     output.expanded(shell, &values.join(separator), quoted);
 }
+
 /// 値。未設定なら `None`。
 fn lookup<'a>(shell: &'a Shell, parameter: &Parameter) -> Option<Cow<'a, [u8]>> {
     let text = match parameter {
@@ -203,9 +318,49 @@ fn lookup<'a>(shell: &'a Shell, parameter: &Parameter) -> Option<Cow<'a, [u8]>> 
             SpecialParameter::BackgroundPid => return None,
             SpecialParameter::Count => shell.positional.len().to_string(),
             SpecialParameter::At | SpecialParameter::Star => {
-                unreachable!("positional() expands these")
+                unreachable!("these are not a single value")
             }
         },
     };
     Some(text.into_bytes().into())
+}
+
+/// 展開すると変数を変えることがあるか。
+///
+/// パイプラインのコマンドは、どれもサブシェルで動く(XCU 2.13)。そこでの代入をシェルに
+/// 残さないように、展開する前に子プロセスを作らなければならない。
+pub fn assigns(command: &Command) -> bool {
+    let CommandKind::Simple(simple) = &command.kind else {
+        return false;
+    };
+    let values = simple
+        .assignments
+        .iter()
+        .map(|assignment| &assignment.value);
+    let targets = command
+        .redirects
+        .iter()
+        .map(|redirect| match &redirect.target {
+            RedirectTarget::File(_, word) => word,
+            RedirectTarget::HereDoc(here_doc) => here_doc.body(),
+        });
+    let mut words = simple.words.iter().chain(values).chain(targets);
+    words.any(|word| any_assigns(&word.parts))
+}
+
+fn any_assigns(parts: &[WordPart]) -> bool {
+    parts.iter().any(|part| match &part.kind {
+        PartKind::DoubleQuoted(inner) => any_assigns(inner),
+        PartKind::Parameter(expansion) => match &expansion.op {
+            ParameterOp::Value | ParameterOp::Length => false,
+            ParameterOp::Substitute {
+                kind: Substitute::Assign,
+                ..
+            } => true,
+            ParameterOp::Substitute { word, .. } | ParameterOp::Remove { pattern: word, .. } => {
+                any_assigns(&word.parts)
+            }
+        },
+        _ => false,
+    })
 }

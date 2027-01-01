@@ -72,13 +72,10 @@ impl Checker<'_> {
             }
         };
         for assignment in &simple.assignments {
-            self.parts(&assignment.value.parts)?;
+            self.parts(&assignment.value.parts, false)?;
         }
         for word in &simple.words {
-            if has_pattern(word) {
-                return Err(self.feature("pathname expansion is", &self.source(word.span)));
-            }
-            self.parts(&word.parts)?;
+            self.word(word, true)?;
         }
         for redirect in &command.redirects {
             self.redirect(redirect)?;
@@ -106,9 +103,9 @@ impl Checker<'_> {
         let source = || self.source(redirect.span);
         let (op, word) = match &redirect.target {
             RedirectTarget::File(op, word) => (op, word),
-            RedirectTarget::HereDoc(here_doc) => return self.parts(&here_doc.body().parts),
+            RedirectTarget::HereDoc(here_doc) => return self.parts(&here_doc.body().parts, false),
         };
-        self.parts(&word.parts)?;
+        self.parts(&word.parts, false)?;
         if matches!(op, RedirectOp::DuplicateInput | RedirectOp::DuplicateOutput) {
             // 展開を含む語は、展開したあとで調べる。
             let Some(word) = word.without_quotes() else {
@@ -123,18 +120,32 @@ impl Checker<'_> {
         Ok(())
     }
 
-    fn parts(&self, parts: &[WordPart]) -> Result<(), Unsupported> {
+    /// `files` は、パス名展開の対象になる場所か。
+    fn word(&self, word: &Word, files: bool) -> Result<(), Unsupported> {
+        if files && has_pattern(word) {
+            return Err(self.feature("pathname expansion is", &self.source(word.span)));
+        }
+        self.parts(&word.parts, files)
+    }
+
+    fn parts(&self, parts: &[WordPart], files: bool) -> Result<(), Unsupported> {
         for part in parts {
             match &part.kind {
                 PartKind::Literal(_) | PartKind::Quoted(_) => {}
                 // 使わない枝にあるだけなら問題ないので、展開するときのエラーにする。
-                PartKind::BadSubstitution(_) => {}
-                PartKind::Parameter(expansion) if expansion.op == ParameterOp::Value => {}
-                PartKind::DoubleQuoted(inner) => self.parts(inner)?,
+                PartKind::BadSubstitution(source) if !runs_commands(source) => {}
+                PartKind::Parameter(expansion) => match &expansion.op {
+                    ParameterOp::Value | ParameterOp::Length => {}
+                    ParameterOp::Substitute { word, .. } => self.word(word, files)?,
+                    ParameterOp::Remove { .. } => {
+                        return Err(self.feature("expansion is", &self.source(part.span)));
+                    }
+                },
+                PartKind::DoubleQuoted(inner) => self.parts(inner, false)?,
                 PartKind::Tilde(_) => {
                     return Err(self.feature("tilde expansion is", &self.source(part.span)));
                 }
-                PartKind::Parameter(_) | PartKind::Command(_) | PartKind::Arithmetic(_) => {
+                PartKind::Command(_) | PartKind::Arithmetic(_) | PartKind::BadSubstitution(_) => {
                     return Err(self.feature("expansion is", &self.source(part.span)));
                 }
             }
@@ -164,6 +175,12 @@ impl Checker<'_> {
         let text = String::from_utf8_lossy(text);
         text.lines().next().unwrap_or_default().into()
     }
+}
+
+/// 正しくない `${...}` の中に、コマンド置換か算術展開があるか。中は構文木になっていない
+/// ので、ただの文字列でも、あることにする。
+fn runs_commands(source: &[u8]) -> bool {
+    source.contains(&b'`') || source.windows(2).any(|pair| pair == b"$(")
 }
 
 /// 引用符の外に、パス名展開の記号があるか。展開した値は、展開するときに調べる。
@@ -197,6 +214,15 @@ mod tests {
             ),
             ("echo $((1))", "expansion is not supported yet: `$((1))`"),
             ("echo ${x#a}", "expansion is not supported yet: `${x#a}`"),
+            (
+                "echo ${x!$(a)}",
+                "expansion is not supported yet: `${x!$(a)}`",
+            ),
+            ("echo ${x-$(a)}", "expansion is not supported yet: `$(a)`"),
+            (
+                "echo ${x-a*}",
+                "pathname expansion is not supported yet: `a*`",
+            ),
             ("rm a > $(b)", "expansion is not supported yet: `$(b)`"),
             (
                 "rm a 2>& b",
@@ -248,7 +274,8 @@ mod tests {
             "[ -d / ]",
             "ls '*' ][",
             "a=* b='$c' d$e",
-            "echo ${x!}",
+            "echo ${x!} ${#x} \"${x-*}\"",
+            "x=${x-*} echo >${x-*}",
             "set -- -e $1",
             "$a >$b 2>&$c",
             "cat <<E\na\\$(b) $b *\nE",

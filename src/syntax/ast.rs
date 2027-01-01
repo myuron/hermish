@@ -3,6 +3,7 @@
 //! 文字列はすべて自分で持つので、入力を捨てたあとも使える。展開は実行のときに行うため、
 //! ここでは「何を展開するか」だけを表す。
 
+use std::fmt;
 use std::sync::{Arc, OnceLock};
 
 /// 入力の中の範囲。先頭からのバイト数で、`end` は含まない。
@@ -279,6 +280,26 @@ pub enum SpecialParameter {
     ShellPid,
     /// `$!`
     BackgroundPid,
+}
+
+/// `$` のあとに書く形。
+impl fmt::Display for Parameter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let special = match self {
+            Parameter::Variable(name) => return f.write_str(name),
+            Parameter::Positional(number) => return number.fmt(f),
+            Parameter::Special(special) => special,
+        };
+        f.write_str(match special {
+            SpecialParameter::At => "@",
+            SpecialParameter::Star => "*",
+            SpecialParameter::Count => "#",
+            SpecialParameter::Status => "?",
+            SpecialParameter::Options => "-",
+            SpecialParameter::ShellPid => "$",
+            SpecialParameter::BackgroundPid => "!",
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

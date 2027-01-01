@@ -140,6 +140,9 @@ fn a_long_assignment_error_reaches_the_next_command() {
     let (stdout, stderr, _) = run_in(&dir, &script);
     assert!(stdout.trim_start().starts_with("1000") && stdout.ends_with("\ndone\n"));
     assert_eq!(stderr, "");
+
+    let script = format!("x=${{y?{name}}} true 2>&1 | wc -c; echo done");
+    assert!(run_in(&dir, &script).0.ends_with("\ndone\n"));
 }
 
 /// 前のコマンドが残した結果を、次の行で使える。
