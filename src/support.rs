@@ -32,17 +32,13 @@ pub fn check(list: &List, text: &[u8]) -> Result<(), Unsupported> {
     for item in &list.items {
         let rest = item.and_or.rest.iter().map(|(_, pipeline)| pipeline);
         for pipeline in std::iter::once(&item.and_or.first).chain(rest) {
-            let command = &pipeline.commands[0];
-            let check = Checker {
-                text,
-                line: command.line,
-            };
-            check.command(command)?;
-            if pipeline.commands.len() > 1 {
-                return Err(check.feature("pipelines are", "|"));
+            let mut line = 1;
+            for command in &pipeline.commands {
+                line = command.line;
+                Checker { text, line }.command(command)?;
             }
             if item.background {
-                return Err(check.feature("asynchronous lists are", "&"));
+                return Err(Checker { text, line }.feature("asynchronous lists are", "&"));
             }
         }
     }
@@ -200,7 +196,8 @@ mod tests {
                 "`<&` or `>&` with a file name is not supported yet: `2>& b`",
             ),
             ("cat <<E\na $b\nE", "expansion is not supported yet: `$b`"),
-            ("ls | wc", "pipelines are not supported yet: `|`"),
+            ("a | b <$c | d", "expansion is not supported yet: `$c`"),
+            ("a | read b", "read: not supported yet"),
             ("sleep 1 &", "asynchronous lists are not supported yet: `&`"),
             (
                 "a; b && c &",
@@ -234,7 +231,7 @@ mod tests {
             "",
             "# it's a comment",
             "echo a;",
-            "a; ! b && c || d",
+            "a; ! b && c || d | e",
             "[ -d / ]",
             "ls '*' ][",
             "cat <<E\na\\$b *\nE",

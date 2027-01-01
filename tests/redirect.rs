@@ -4,20 +4,9 @@ mod common;
 
 use std::fs;
 use std::os::unix::process::CommandExt;
-use std::path::Path;
 use std::process::Command;
 
-use common::{hermish, run, stderr, stdout, temp_dir, write_script};
-
-/// `dir` で `script` を実行し、標準出力、標準エラー、終了ステータスを返す。
-fn run_in(dir: &Path, script: &str) -> (String, String, i32) {
-    let output = run(hermish().current_dir(dir), script);
-    (
-        stdout(&output).into(),
-        stderr(&output).into(),
-        output.status.code().unwrap(),
-    )
-}
+use common::{hermish, run, run_in, stderr, stdout, temp_dir, write_script};
 
 #[test]
 fn opens_files_for_commands() {

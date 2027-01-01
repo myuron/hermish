@@ -6,6 +6,8 @@ use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::{io, ptr};
 
+use crate::signals;
+
 /// 起動する準備ができた外部コマンド。
 pub struct Image {
     path: CString,
@@ -17,7 +19,7 @@ impl Image {
     /// `args` は、コマンド名も含む。ヌル文字を含む引数は、渡せないのでエラーになる。
     pub fn new(
         path: PathBuf,
-        args: Vec<OsString>,
+        args: &[OsString],
         env: &HashMap<OsString, OsString>,
     ) -> io::Result<Self> {
         let env = env.iter().map(|(name, value)| {
@@ -29,7 +31,11 @@ impl Image {
         });
         Ok(Image {
             path: c_string(path.into())?,
-            args: args.into_iter().map(c_string).collect::<io::Result<_>>()?,
+            args: args
+                .iter()
+                .cloned()
+                .map(c_string)
+                .collect::<io::Result<_>>()?,
             env: env.map(c_string).collect::<io::Result<_>>()?,
         })
     }
@@ -59,6 +65,49 @@ impl Image {
             _ => Err(io::Error::from_raw_os_error(error)),
         }
     }
+
+    /// 今のプロセスを、このコマンドに置き換える。戻るのは、失敗したときだけ。
+    pub fn exec(&self) -> io::Error {
+        // SAFETY: どの文字列もヌル文字で、どの配列もヌルポインタで終わる。
+        unsafe {
+            libc::execve(
+                self.path.as_ptr(),
+                pointers(&self.args).as_ptr().cast(),
+                pointers(&self.env).as_ptr().cast(),
+            )
+        };
+        io::Error::last_os_error()
+    }
+}
+
+/// 今のプロセスを複製する。子プロセスの側では `None` を返す。
+pub fn fork() -> io::Result<Option<libc::pid_t>> {
+    // ハンドラを外す前に届いた Ctrl-C を、子プロセスが見逃さないようにする。
+    let held = signals::hold();
+    // SAFETY: シェルはスレッドを作らないので、子プロセスでも、すべての関数を使える。
+    let pid = unsafe { libc::fork() };
+    if pid == 0 {
+        signals::restore_inherited();
+    }
+    let err = io::Error::last_os_error();
+    drop(held);
+    match pid {
+        0 => Ok(None),
+        1.. => Ok(Some(pid)),
+        _ => Err(err),
+    }
+}
+
+/// 自分の、まだ待っていない子プロセスに、SIGINT を送る。
+pub fn interrupt(pid: libc::pid_t) {
+    // SAFETY: シグナルを送るだけ。待つまでは、番号がほかのプロセスに使われない。
+    unsafe { libc::kill(pid, libc::SIGINT) };
+}
+
+/// `fork` した子プロセスを終える。
+pub fn exit(status: u8) -> ! {
+    // SAFETY: プロセスを終えるだけ。親から引き継いだ後始末はしない。
+    unsafe { libc::_exit(status.into()) }
 }
 
 fn c_string(text: OsString) -> io::Result<CString> {

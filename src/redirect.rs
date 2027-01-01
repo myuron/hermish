@@ -2,11 +2,12 @@
 //!
 //! 外部コマンドでも組み込みコマンドでも、シェル自身のファイル記述子を一時的に変える。
 //! 子プロセスはそれを引き継ぐ。こうすると、失敗をその場で知らせられ、`posix_spawn` も
-//! 使える。
+//! 使える。できないときだけ、`fork` した子プロセスの中で行う([`needs_own_process`])。
 
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::{fmt, io};
+use std::os::unix::fs::FileTypeExt;
+use std::{fmt, fs, io};
 
 use hermish::syntax::ast::{Redirect, RedirectOp, RedirectTarget};
 
@@ -20,6 +21,8 @@ pub struct Redirected {
     saved: Vec<Saved>,
     /// 利用者が使う、10以上の番号。控えに使うと、利用者に見えたり、上書きされたりする。
     mentioned: Vec<RawFd>,
+    /// 元に戻さない。控えも作らない。
+    permanent: bool,
 }
 
 struct Saved {
@@ -43,6 +46,20 @@ impl fmt::Display for Failure {
 }
 
 impl Redirected {
+    /// 変えたままにする。コマンドのための子プロセスで使う。
+    pub fn permanent() -> Self {
+        Redirected {
+            saved: Vec::new(),
+            mentioned: Vec::new(),
+            permanent: true,
+        }
+    }
+
+    /// パイプの端を、標準入力か標準出力にする。
+    pub fn connect(&mut self, end: OwnedFd, to: RawFd) -> Result<(), Failure> {
+        self.place(to, "pipe", || Ok(end))
+    }
+
     /// 書かれた順に行い、失敗したらそこでやめる。
     pub fn apply(&mut self, shell: &Shell, redirects: &[Redirect]) -> Result<(), Failure> {
         self.mentioned = redirects.iter().flat_map(large_numbers).collect();
@@ -119,7 +136,7 @@ impl Redirected {
 
     /// あとで戻せるように、`fd` の今のファイルを控える。
     fn save(&mut self, fd: RawFd) -> Result<(), Failure> {
-        if self.saved.iter().any(|saved| saved.fd == fd) {
+        if self.permanent || self.saved.iter().any(|saved| saved.fd == fd) {
             return Ok(());
         }
         let original = match fd::copy_aside(fd, &self.mentioned) {
@@ -142,6 +159,28 @@ impl Drop for Redirected {
             }
         }
     }
+}
+
+/// シェルの中で行わずに、子プロセスに任せたほうがよいか。
+///
+/// パイプラインでは、次のどちらかがあると、シェルの中ではうまくいかない。
+///
+/// - 名前つきパイプを開くと、相手が開くまで止まる。その相手は、まだ始めていない、後ろの
+///   コマンドかもしれない。
+/// - 10以上の番号は、シェルが持っている、次のコマンドのためのパイプとぶつかる。
+pub fn needs_own_process(redirects: &[Redirect]) -> bool {
+    redirects.iter().any(|redirect| {
+        large_numbers(redirect).next().is_some()
+            || match &redirect.target {
+                RedirectTarget::File(
+                    RedirectOp::DuplicateInput | RedirectOp::DuplicateOutput,
+                    _,
+                )
+                | RedirectTarget::HereDoc(_) => false,
+                RedirectTarget::File(_, word) => fs::metadata(expand::word(word))
+                    .is_ok_and(|metadata| metadata.file_type().is_fifo()),
+            }
+    })
 }
 
 fn failure(fd: RawFd, error: io::Error) -> Failure {

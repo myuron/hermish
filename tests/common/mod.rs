@@ -50,3 +50,13 @@ pub fn write_script(path: &Path, body: &str) {
     fs::write(path, body).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }
+
+/// `dir` で `script` を実行し、標準出力、標準エラー、終了ステータスを返す。
+pub fn run_in(dir: &Path, script: &str) -> (String, String, i32) {
+    let output = run(hermish().current_dir(dir), script);
+    (
+        stdout(&output).into(),
+        stderr(&output).into(),
+        output.status.code().unwrap(),
+    )
+}

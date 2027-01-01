@@ -251,6 +251,8 @@ fn unsupported_constructs_run_none_of_their_lines() {
         "rm keep; echo $x\n",
         "rm keep && rm keep &\n",
         "rm keep || set -e\n",
+        "rm keep | cat $x\n",
+        "rm keep | read x\n",
         "f() {\nrm keep\n}\n",
         "cat <<E\n$a\nE\nrm keep\n",
         "echo $(rm keep)\nrm keep\n",

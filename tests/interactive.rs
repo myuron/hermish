@@ -24,6 +24,11 @@ impl Session {
     }
 
     fn start_in(dir: &Path) -> Self {
+        Self::start_with(dir, || ())
+    }
+
+    /// `prepare` は、シェルになるプロセスの中で、始まる直前に呼ぶ。
+    fn start_with(dir: &Path, prepare: fn()) -> Self {
         let (mut master, mut slave) = (0, 0);
         // SAFETY: 渡すポインタは有効で、使わない引数は NULL でよい。
         let result = unsafe {
@@ -47,7 +52,8 @@ impl Session {
             .stderr(Stdio::from(slave));
         // SAFETY: fork と exec の間で呼ぶのは、非同期シグナル安全な関数だけ。
         unsafe {
-            command.pre_exec(|| {
+            command.pre_exec(move || {
+                prepare();
                 // Ctrl-C が届くように、この端末を制御端末にする。
                 if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
                     return Err(std::io::Error::last_os_error());
@@ -234,6 +240,92 @@ fn ctrl_c_stops_the_rest_of_the_list() {
     shell.expect("^C\r\n$ ");
     shell.send("exit\n");
     assert_eq!(shell.exit_code(), Some(128 + libc::SIGINT));
+}
+
+#[test]
+fn ctrl_c_stops_the_whole_pipeline() {
+    let mut shell = Session::start();
+    shell.expect("$ ");
+    shell.send("cat | cat; exit 9\n");
+    shell.expect("exit 9\r\n");
+    shell.send("ready\n");
+    shell.expect("ready\r\nready\r\n");
+    shell.send("\x03");
+    shell.expect("^C\r\n$ ");
+    shell.send("exit\n");
+    assert_eq!(shell.exit_code(), Some(128 + libc::SIGINT));
+}
+
+/// 先頭のコマンドが、残りを始めている途中のシェルも含めて、全員に SIGINT を送る。
+#[test]
+fn an_interrupt_while_a_pipeline_is_starting_stops_all_of_it() {
+    let mut shell = Session::start();
+    shell.expect("$ ");
+    let cats = "| cat ".repeat(50);
+    for _ in 0..5 {
+        shell.send(&format!("sh -c 'kill -INT 0' {cats}| sleep 30; exit 9\n"));
+        shell.expect("exit 9\r\n");
+        shell.expect("$ ");
+    }
+    shell.send("exit\n");
+    assert_eq!(shell.exit_code(), Some(128 + libc::SIGINT));
+}
+
+/// コマンドが受け取って処理した SIGINT では、残りをやめない。
+#[test]
+fn an_interrupt_that_the_command_handled_does_not_stop_the_list() {
+    let mut shell = Session::start();
+    shell.expect("$ ");
+    shell.send("sh -c 'trap : INT; kill -INT 0'; echo next | cat; exit 7\n");
+    shell.expect("\nnext\r\n");
+    assert_eq!(shell.exit_code(), Some(7));
+}
+
+/// シェル自身が開いても、`fork` した子プロセスが開いても、同じように止まる。
+#[test]
+fn ctrl_c_stops_waiting_for_a_named_pipe() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("interrupted_fifo");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+
+    let mut shell = Session::start_in(&dir);
+    shell.expect("$ ");
+    shell.send("mkfifo p; echo made\n");
+    shell.expect("\r\nmade\r\n$ ");
+    for command in [
+        "cat <p; exit 9",
+        "cd . <p; exit 9",
+        "exit 8 <p; exit 9",
+        "cat <p | cat <p; exit 9",
+    ] {
+        shell.send(command);
+        shell.send("\n");
+        shell.expect("exit 9\r\n");
+        // 開き始める前に届くと止められないので、少し待つ。
+        thread::sleep(Duration::from_millis(100));
+        shell.send("\x03");
+        shell.expect("^C\r\n$ ");
+    }
+    shell.send("exit\n");
+    assert_eq!(shell.exit_code(), Some(128 + libc::SIGINT));
+}
+
+/// シェルはハンドラを置いても、コマンドには受け継いだ設定を渡す(XCU 2.11)。
+#[test]
+fn commands_inherit_signals_ignored_before_the_shell() {
+    let mut shell = Session::start_with(Path::new("."), || {
+        // SAFETY: 無視するようにするだけで、ハンドラは置かない。
+        unsafe { libc::signal(libc::SIGTERM, libc::SIG_IGN) };
+    });
+    shell.expect("$ ");
+    for command in [
+        "sh -c 'kill $$; echo alive'",
+        "sh -c 'kill $$; echo alive' | cat",
+    ] {
+        shell.send(command);
+        shell.send("\n");
+        shell.expect("\nalive\r\n$ ");
+    }
 }
 
 /// `$((` が算術展開でないとわかるまでに、次の行まで読んでいる。
