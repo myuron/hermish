@@ -1,6 +1,6 @@
 //! ヒアドキュメントの本文を、コマンドが読めるファイルにする(XCU 2.7.4)。
 
-use std::ffi::{CString, OsStr, OsString};
+use std::ffi::{CString, OsString};
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStringExt;
@@ -26,7 +26,7 @@ pub fn open(shell: &Shell, body: &[u8]) -> io::Result<OwnedFd> {
         }
     }
 
-    let tmpdir = shell.env.get(OsStr::new("TMPDIR"));
+    let tmpdir = shell.variables.get("TMPDIR");
     let in_tmpdir = tmpdir
         .filter(|dir| !dir.is_empty())
         .map(|dir| temporary_file(Path::new(dir), body));

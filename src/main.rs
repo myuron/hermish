@@ -13,6 +13,7 @@ mod search;
 mod shell;
 mod signals;
 mod support;
+mod variables;
 
 use std::ffi::{CStr, OsStr, c_char, c_int};
 use std::os::unix::ffi::OsStrExt;

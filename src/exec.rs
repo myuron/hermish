@@ -286,7 +286,10 @@ fn find(shell: &Shell, command: &Simple) -> Result<Image, Ended> {
         shell.error(format_args!("{}: command not found", message::name(name)));
         return Err(NOT_FOUND);
     };
-    Image::new(program, &command.words, &shell.env)
+    shell
+        .variables
+        .environment()
+        .and_then(|environment| Image::new(program, &command.words, environment))
         .map_err(|err| cannot_execute(shell, command, &err))
 }
 

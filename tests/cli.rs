@@ -99,6 +99,16 @@ fn errors_name_the_line() {
     );
 }
 
+/// 名前として正しくない変数は使えないが、コマンドには渡す。
+#[test]
+fn commands_get_every_inherited_variable() {
+    let mut command = hermish();
+    command.env_clear().current_dir("/");
+    command.env("b", "1=2").env("a", "").env("x-y", "z");
+    let output = run(&mut command, "/usr/bin/env\n");
+    assert_eq!(stdout(&output), "PWD=/\na=\nb=1=2\nx-y=z\n");
+}
+
 /// いつも書き込みに失敗する `/dev/full` は、Linux にしかない。
 #[cfg(target_os = "linux")]
 #[test]

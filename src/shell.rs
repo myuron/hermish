@@ -1,9 +1,8 @@
 //! シェルの状態と、読む → 解析する → 実行する のループ。
 
-use std::collections::HashMap;
-use std::ffi::OsString;
 use std::fmt::Display;
 use std::io::{self, IsTerminal};
+use std::os::unix::ffi::OsStringExt;
 
 use hermish::syntax::{ErrorKind, Parser, Source};
 
@@ -13,10 +12,10 @@ use crate::input::{self, LineReader, Stdin};
 use crate::message::{self, describe};
 use crate::signals;
 use crate::support;
+use crate::variables::Variables;
 
 pub struct Shell {
-    /// 子プロセスに渡す環境変数。
-    pub env: HashMap<OsString, OsString>,
+    pub variables: Variables,
     /// 直前のコマンドの終了ステータス。
     pub last_status: u8,
     /// 実行中のコマンドが始まる行。
@@ -27,7 +26,7 @@ pub struct Shell {
 impl Shell {
     pub fn new() -> Self {
         let mut shell = Shell {
-            env: std::env::vars_os().collect(),
+            variables: Variables::from_environment(std::env::vars_os()),
             last_status: 0,
             line: 1,
             // 対話かどうかは、POSIX の sh と同じく標準入力と標準エラーで決める。
@@ -35,7 +34,9 @@ impl Shell {
         };
         // 引き継いだ PWD が実際の現在地と違うことがあるので、合わせておく。
         if let Ok(cwd) = builtins::logical_cwd(&shell) {
-            shell.env.insert("PWD".into(), cwd.into());
+            shell
+                .variables
+                .export("PWD", cwd.into_os_string().into_vec());
         }
         shell
     }

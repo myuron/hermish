@@ -1,34 +1,23 @@
 //! 子プロセスを作り、終わるのを待つ。
 
-use std::collections::HashMap;
 use std::ffi::{CString, OsString, c_char};
 use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::{io, ptr};
 
 use crate::signals;
+use crate::variables::Environment;
 
 /// 起動する準備ができた外部コマンド。
 pub struct Image {
     path: CString,
     args: Vec<CString>,
-    env: Vec<CString>,
+    env: Environment,
 }
 
 impl Image {
     /// `args` は、コマンド名も含む。ヌル文字を含む引数は、渡せないのでエラーになる。
-    pub fn new(
-        path: PathBuf,
-        args: &[OsString],
-        env: &HashMap<OsString, OsString>,
-    ) -> io::Result<Self> {
-        let env = env.iter().map(|(name, value)| {
-            let mut entry = OsString::with_capacity(name.len() + value.len() + 2);
-            entry.push(name);
-            entry.push("=");
-            entry.push(value);
-            entry
-        });
+    pub fn new(path: PathBuf, args: &[OsString], env: Environment) -> io::Result<Self> {
         Ok(Image {
             path: c_string(path.into())?,
             args: args
@@ -36,7 +25,7 @@ impl Image {
                 .cloned()
                 .map(c_string)
                 .collect::<io::Result<_>>()?,
-            env: env.map(c_string).collect::<io::Result<_>>()?,
+            env,
         })
     }
 

@@ -16,7 +16,7 @@ pub fn find_program(shell: &Shell, name: &OsStr) -> Option<PathBuf> {
         return Some(name.into());
     }
 
-    let path = match shell.env.get(OsStr::new("PATH")) {
+    let path = match shell.variables.get("PATH") {
         Some(path) => path,
         None => &standard_path(),
     };

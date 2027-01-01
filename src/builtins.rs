@@ -123,10 +123,10 @@ fn cd(shell: &mut Shell, args: &[OsString]) -> Flow {
 fn change_dir(shell: &mut Shell, args: &[OsString]) -> Result<(), String> {
     let variable = |name: &str| {
         shell
-            .env
-            .get(OsStr::new(name))
+            .variables
+            .get(name)
             .filter(|value| !value.is_empty())
-            .cloned()
+            .map(OsStr::to_owned)
             .ok_or_else(|| format!("{name} not set"))
     };
     let (target, print) = match args {
@@ -152,14 +152,17 @@ fn change_dir(shell: &mut Shell, args: &[OsString]) -> Result<(), String> {
     env::set_current_dir(&new).map_err(fail)?;
 
     match old {
-        Ok(old) => shell.env.insert("OLDPWD".into(), old.into()),
-        Err(_) => shell.env.remove(OsStr::new("OLDPWD")),
+        Ok(old) => shell
+            .variables
+            .export("OLDPWD", old.into_os_string().into_vec()),
+        Err(_) => shell.variables.unset("OLDPWD"),
     };
-    shell.env.insert("PWD".into(), new.clone().into());
+    let new = new.into_os_string().into_vec();
+    shell.variables.export("PWD", new.clone());
 
     // 移動は済んでいても、出力できなければ失敗にする。dash と bash も同じ。
     if print {
-        let mut line = new.into_os_string().into_vec();
+        let mut line = new;
         line.push(b'\n');
         fd::write_all(libc::STDOUT_FILENO, &line)
             .map_err(|err| format!("write error: {}", describe(&err)))?;
@@ -173,8 +176,8 @@ fn change_dir(shell: &mut Shell, args: &[OsString]) -> Result<(), String> {
 /// いると OS も答えられないので、そのときは最後にわかっていた場所として PWD を使う。
 pub fn logical_cwd(shell: &Shell) -> io::Result<PathBuf> {
     let pwd = shell
-        .env
-        .get(OsStr::new("PWD"))
+        .variables
+        .get("PWD")
         .map(Path::new)
         .filter(|pwd| is_clean(pwd));
     if let Some(pwd) = pwd
