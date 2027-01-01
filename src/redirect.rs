@@ -4,8 +4,8 @@
 //! 子プロセスはそれを引き継ぐ。こうすると、失敗をその場で知らせられ、`posix_spawn` も
 //! 使える。できないときだけ、`fork` した子プロセスの中で行う([`needs_own_process`])。
 
+use std::ffi::{OsStr, OsString, c_int};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::FileTypeExt;
 use std::{fmt, fs, io};
 
@@ -14,6 +14,59 @@ use hermish::syntax::ast::{Redirect, RedirectOp, RedirectTarget};
 use crate::message::{self, describe};
 use crate::shell::Shell;
 use crate::{expand, fd, here_doc};
+
+/// 行う直前のリダイレクト。
+///
+/// 語の展開は、変数を変えたりコマンドを動かしたりするので、1回だけにする。調べるときも
+/// 行うときも、展開した結果を使う。
+pub struct Action {
+    /// 変える番号。
+    to: RawFd,
+    source: Source,
+}
+
+/// 番号が、リダイレクトのあとに指すもの。
+enum Source {
+    /// 開くファイルと、`open` のフラグ。
+    File(OsString, c_int),
+    /// 同じファイルを指させる番号。
+    Descriptor(RawFd),
+    Closed,
+    HereDoc(Vec<u8>),
+}
+
+/// 書かれた順に、語を展開する。
+pub fn expand(redirects: &[Redirect]) -> Vec<Action> {
+    redirects.iter().map(Action::new).collect()
+}
+
+impl Action {
+    fn new(redirect: &Redirect) -> Self {
+        let (default, source) = match &redirect.target {
+            RedirectTarget::HereDoc(here_doc) => (0, Source::HereDoc(expand::here_doc(here_doc))),
+            RedirectTarget::File(op, word) => {
+                let word = expand::word(word);
+                match op {
+                    RedirectOp::Read => (0, Source::File(word, libc::O_RDONLY)),
+                    RedirectOp::ReadWrite => (0, Source::File(word, libc::O_RDWR | libc::O_CREAT)),
+                    // `>|` が `>` と違うのは、`set -C` のときだけ。
+                    RedirectOp::Write | RedirectOp::Clobber => {
+                        (1, Source::File(word, CREATE | libc::O_TRUNC))
+                    }
+                    RedirectOp::Append => (1, Source::File(word, CREATE | libc::O_APPEND)),
+                    RedirectOp::DuplicateInput => (0, descriptor(&word)),
+                    RedirectOp::DuplicateOutput => (1, descriptor(&word)),
+                }
+            }
+        };
+        Action {
+            to: redirect.fd.map_or(default, number),
+            source,
+        }
+    }
+}
+
+const CREATE: c_int = libc::O_WRONLY | libc::O_CREAT;
 
 /// リダイレクトで変えたファイル記述子。破棄すると、元に戻す。
 #[derive(Default)]
@@ -61,53 +114,25 @@ impl Redirected {
     }
 
     /// 書かれた順に行い、失敗したらそこでやめる。
-    pub fn apply(&mut self, shell: &Shell, redirects: &[Redirect]) -> Result<(), Failure> {
-        self.mentioned = redirects.iter().flat_map(large_numbers).collect();
-        redirects
+    pub fn apply(&mut self, shell: &Shell, actions: &[Action]) -> Result<(), Failure> {
+        self.mentioned = actions.iter().flat_map(large_numbers).collect();
+        actions
             .iter()
-            .try_for_each(|redirect| self.redirect(shell, redirect))
+            .try_for_each(|action| self.perform(shell, action))
     }
 
-    fn redirect(&mut self, shell: &Shell, redirect: &Redirect) -> Result<(), Failure> {
-        let default = match redirect.target {
-            RedirectTarget::HereDoc(_)
-            | RedirectTarget::File(
-                RedirectOp::Read | RedirectOp::ReadWrite | RedirectOp::DuplicateInput,
-                _,
-            ) => 0,
-            RedirectTarget::File(
-                RedirectOp::Write
-                | RedirectOp::Clobber
-                | RedirectOp::Append
-                | RedirectOp::DuplicateOutput,
-                _,
-            ) => 1,
-        };
-        let to = redirect.fd.map_or(default, number);
-
-        let (op, word) = match &redirect.target {
-            RedirectTarget::File(op, word) => (op, expand::word(word)),
-            RedirectTarget::HereDoc(here_doc) => {
-                let body = expand::here_doc(here_doc);
-                return self.place(to, "here-document", || here_doc::open(shell, &body));
+    fn perform(&mut self, shell: &Shell, action: &Action) -> Result<(), Failure> {
+        let to = action.to;
+        match &action.source {
+            Source::File(path, flags) => {
+                self.place(to, &message::name(path), || fd::open(path, *flags))
             }
-        };
-        let flags = match op {
-            RedirectOp::Read => libc::O_RDONLY,
-            // `>|` が `>` と違うのは、`set -C` のときだけ。
-            RedirectOp::Write | RedirectOp::Clobber => {
-                libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC
+            Source::Descriptor(from) => self.duplicate(*from, to),
+            Source::Closed => self.save(to).map(|()| fd::close(to)),
+            Source::HereDoc(body) => {
+                self.place(to, "here-document", || here_doc::open(shell, body))
             }
-            RedirectOp::Append => libc::O_WRONLY | libc::O_CREAT | libc::O_APPEND,
-            RedirectOp::ReadWrite => libc::O_RDWR | libc::O_CREAT,
-            RedirectOp::DuplicateInput | RedirectOp::DuplicateOutput => {
-                return match descriptor(word.as_bytes()) {
-                    Some(from) => self.duplicate(from, to),
-                    None => self.save(to).map(|()| fd::close(to)),
-                };
-            }
-        };
-        self.place(to, &message::name(&word), || fd::open(&word, flags))
+        }
     }
 
     /// `open` で開いたファイルを `to` に置く。`name` は、エラーに出す名前。
@@ -168,19 +193,15 @@ impl Drop for Redirected {
 /// - 名前つきパイプを開くと、相手が開くまで止まる。その相手は、まだ始めていない、後ろの
 ///   コマンドかもしれない。
 /// - 10以上の番号は、シェルが持っている、次のコマンドのためのパイプとぶつかる。
-pub fn needs_own_process(redirects: &[Redirect]) -> bool {
-    redirects.iter().any(|redirect| {
-        large_numbers(redirect).next().is_some()
-            || match &redirect.target {
-                RedirectTarget::File(
-                    RedirectOp::DuplicateInput | RedirectOp::DuplicateOutput,
-                    _,
-                )
-                | RedirectTarget::HereDoc(_) => false,
-                RedirectTarget::File(_, word) => fs::metadata(expand::word(word))
-                    .is_ok_and(|metadata| metadata.file_type().is_fifo()),
-            }
+pub fn needs_own_process(actions: &[Action]) -> bool {
+    actions.iter().any(|action| {
+        large_numbers(action).next().is_some()
+            || matches!(&action.source, Source::File(path, _) if is_named_pipe(path))
     })
+}
+
+fn is_named_pipe(path: &OsStr) -> bool {
+    fs::metadata(path).is_ok_and(|metadata| metadata.file_type().is_fifo())
 }
 
 fn failure(fd: RawFd, error: io::Error) -> Failure {
@@ -195,23 +216,22 @@ fn number(fd: u32) -> RawFd {
     RawFd::try_from(fd).unwrap_or(RawFd::MAX)
 }
 
-/// `<&` と `>&` のあとの番号。`-` なら `None` で、閉じることを表す。
-fn descriptor(word: &[u8]) -> Option<RawFd> {
-    let word = std::str::from_utf8(word).ok().filter(|word| *word != "-")?;
-    // `support::check` が数字だけだと確かめたので、失敗するのは大きすぎるとき。
-    Some(word.parse().unwrap_or(RawFd::MAX))
+/// `<&` と `>&` のあとの番号か、閉じることを表す `-`。
+fn descriptor(word: &OsStr) -> Source {
+    match word.to_str() {
+        Some("-") => Source::Closed,
+        // `support::check` が数字だけだと確かめたので、失敗するのは大きすぎるとき。
+        word => Source::Descriptor(word.and_then(|n| n.parse().ok()).unwrap_or(RawFd::MAX)),
+    }
 }
 
 /// リダイレクトに書かれた、シェルが控えに使うかもしれない番号。
-fn large_numbers(redirect: &Redirect) -> impl Iterator<Item = RawFd> + use<> {
-    let from = match &redirect.target {
-        RedirectTarget::File(RedirectOp::DuplicateInput | RedirectOp::DuplicateOutput, word) => {
-            descriptor(expand::word(word).as_bytes())
-        }
+fn large_numbers(action: &Action) -> impl Iterator<Item = RawFd> + use<> {
+    let from = match action.source {
+        Source::Descriptor(from) => Some(from),
         _ => None,
     };
-    let to = redirect.fd.map(number);
     from.into_iter()
-        .chain(to)
+        .chain([action.to])
         .filter(|&fd| fd >= fd::FIRST_INTERNAL)
 }

@@ -6,7 +6,7 @@ use std::ffi::OsString;
 use std::io::{self, ErrorKind};
 use std::os::fd::OwnedFd;
 
-use hermish::syntax::ast::{AndOr, Command, CommandKind, Connector, List, Pipeline, Redirect};
+use hermish::syntax::ast::{AndOr, Command, CommandKind, Connector, List, Pipeline};
 
 use crate::builtins::{self, Builtin, Flow};
 use crate::message::{self, describe};
@@ -114,16 +114,16 @@ struct Ends {
     next: Option<OwnedFd>,
 }
 
-/// 実行する直前の単純コマンド。
-struct Simple<'a> {
+/// 実行する直前の単純コマンド。語は展開してある。
+struct Simple {
     /// コマンド名と引数。リダイレクトだけなら空。
     words: Vec<OsString>,
     builtin: Option<Builtin>,
-    redirects: &'a [Redirect],
+    redirects: Vec<redirect::Action>,
 }
 
-impl<'a> Simple<'a> {
-    fn new(command: &'a Command) -> Self {
+impl Simple {
+    fn new(command: &Command) -> Self {
         let CommandKind::Simple(simple) = &command.kind else {
             unreachable!("support::check() rejects other commands");
         };
@@ -131,7 +131,7 @@ impl<'a> Simple<'a> {
         Simple {
             builtin: words.first().and_then(|name| builtins::find(name)),
             words,
-            redirects: &command.redirects,
+            redirects: redirect::expand(&command.redirects),
         }
     }
 
@@ -152,7 +152,7 @@ fn command(shell: &mut Shell, command: &Command) -> Flow {
     }
 
     let mut redirected = Redirected::default();
-    if let Err(err) = redirected.apply(shell, command.redirects) {
+    if let Err(err) = redirected.apply(shell, &command.redirects) {
         // コマンドは実行しない。特殊組み込みなら、シェルも終える(XCU 2.8.1)。
         let ended = redirection_failed(shell, &err);
         return match command.builtin {
@@ -205,7 +205,7 @@ fn start(shell: &mut Shell, command: &Simple, ends: &mut Ends) -> Started {
     let in_pipeline = ends.input.is_some() || ends.output.is_some();
     let fork = !command.is_external()
         || signals::spawn_would_reset()
-        || in_pipeline && redirect::needs_own_process(command.redirects);
+        || in_pipeline && redirect::needs_own_process(&command.redirects);
     if fork {
         return match process::fork() {
             Ok(Some(pid)) => {
@@ -266,7 +266,7 @@ fn connect(
         None => Ok(()),
     });
     connected
-        .and_then(|()| redirected.apply(shell, command.redirects))
+        .and_then(|()| redirected.apply(shell, &command.redirects))
         .map_err(|err| redirection_failed(shell, &err))
 }
 
