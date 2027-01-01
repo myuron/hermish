@@ -91,8 +91,14 @@ fn connected(shell: &mut Shell, commands: &[Command]) -> Flow {
 
     // 終了ステータスは最後のコマンドのものでも、全部を待つ。
     let mut last = Ended::Exited(0);
+    let mut stopped = false;
     for child in children {
         last = wait(child);
+        stopped |= last == Ended::Signaled(libc::SIGINT);
+    }
+    // 先に終わっていた最後のコマンドが成功でも、Ctrl-C で止めたのは、この行全体。
+    if stopped && signals::interrupted() {
+        last = Ended::Signaled(libc::SIGINT);
     }
     // 実行中に届いた Ctrl-C は、コマンドが受け取った。次のコマンドには影響しない。
     signals::forget_interrupt();

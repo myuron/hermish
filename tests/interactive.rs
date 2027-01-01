@@ -266,6 +266,23 @@ fn ctrl_c_stops_the_whole_pipeline() {
     assert_eq!(shell.exit_code(), Some(128 + libc::SIGINT));
 }
 
+/// 最後のコマンドが先に終わっていても、Ctrl-C で止まったコマンドがあれば、残りをやめる。
+#[test]
+fn ctrl_c_stops_the_list_when_only_an_earlier_command_was_running() {
+    let mut shell = Session::start();
+    shell.expect("$ ");
+    for last in ["true", "sh -c 'trap \"exit 3\" INT; cat'"] {
+        shell.send(&format!("cat | {last}; exit 9\n"));
+        shell.expect("exit 9\r\n");
+        // 始めている途中ではなく、`true` が終わるまで待ってから送る。
+        thread::sleep(Duration::from_millis(100));
+        shell.send("\x03");
+        shell.expect("^C\r\n$ ");
+    }
+    shell.send("exit\n");
+    assert_eq!(shell.exit_code(), Some(128 + libc::SIGINT));
+}
+
 /// 先頭のコマンドが、残りを始めている途中のシェルも含めて、全員に SIGINT を送る。
 #[test]
 fn an_interrupt_while_a_pipeline_is_starting_stops_all_of_it() {
