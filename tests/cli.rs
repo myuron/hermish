@@ -2,10 +2,13 @@
 
 use std::fs;
 use std::io::Write;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::thread;
+use std::time::Duration;
 
 fn hermish() -> Command {
     Command::new(env!("CARGO_BIN_EXE_hermish"))
@@ -62,6 +65,27 @@ fn runs_commands_in_order_until_eof() {
 fn commands_can_read_the_rest_of_standard_input() {
     let output = run(&mut hermish(), "cat\nhello\n");
     assert_eq!(stdout(&output), "hello\n");
+}
+
+/// コマンドが、標準入力をノンブロッキングのままにして終わることがある。
+#[test]
+fn reads_standard_input_that_was_left_non_blocking() {
+    let (reader, mut writer) = std::io::pipe().unwrap();
+    // SAFETY: 設定を変えるだけで、ポインタは渡さない。
+    let result = unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
+    assert_eq!(result, 0);
+    let child = hermish()
+        .stdin(reader)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // 先に読もうとするまで待つ。早すぎても、失敗を見逃すだけで、誤って失敗はしない。
+    thread::sleep(Duration::from_millis(50));
+    writer.write_all(b"echo late\n").unwrap();
+    drop(writer);
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(stdout(&output), "late\n");
+    assert_eq!(output.status.code(), Some(0));
 }
 
 #[test]

@@ -3,15 +3,14 @@
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fmt::Display;
-use std::fs::File;
 use std::io::{self, IsTerminal};
 
 use hermish::syntax::{ErrorKind, Parser, Source};
 
 use crate::builtins::{self, Flow};
 use crate::exec;
-use crate::input::{self, LineReader};
-use crate::message;
+use crate::input::{self, LineReader, Stdin};
+use crate::message::{self, describe};
 use crate::signals;
 use crate::support;
 
@@ -44,15 +43,9 @@ impl Shell {
     /// EOF か `exit` まで実行し、シェル自身の終了ステータスを返す。
     pub fn run(&mut self) -> u8 {
         signals::allow_waiting();
-        let mut input = match LineReader::stdin() {
-            Ok(reader) => StandardInput {
-                reader,
-                interactive: self.interactive,
-            },
-            Err(err) => {
-                message::error(format_args!("cannot read standard input: {err}"));
-                return 2;
-            }
+        let mut input = StandardInput {
+            reader: LineReader { source: Stdin },
+            interactive: self.interactive,
         };
         if self.interactive {
             signals::install_interactive_handlers();
@@ -87,7 +80,10 @@ impl Shell {
                         self.last_status = 128 + libc::SIGINT as u8;
                     }
                     ErrorKind::Read(err) => {
-                        message::error(format_args!("cannot read standard input: {err}"));
+                        message::error(format_args!(
+                            "cannot read standard input: {}",
+                            describe(&err)
+                        ));
                         return 2;
                     }
                     _ => {
@@ -131,7 +127,7 @@ impl Shell {
 
 /// パーサに標準入力の行を渡す。対話なら、読む前にプロンプトを出す。
 struct StandardInput {
-    reader: LineReader<File>,
+    reader: LineReader<Stdin>,
     interactive: bool,
 }
 

@@ -1,25 +1,44 @@
 //! 標準入力から1行ずつ読む。
 
-use std::fs::File;
 use std::io::{self, Read};
-use std::os::fd::AsFd;
 use std::{mem, ptr};
 
-pub struct LineReader<R> {
-    source: R,
+/// 標準入力。`io::stdin()` は先読みするので使わない。
+///
+/// 先読みすると、`printf 'cat\nhello\n' | hermish` の `hello` をシェルが取ってしまい、
+/// `cat` に届かない。複製した番号から読むと、利用者がリダイレクトに使う番号とぶつかる
+/// ので、0番をそのまま使う。
+pub struct Stdin;
+
+impl Read for Stdin {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        loop {
+            // SAFETY: `buffer` には、その長さまで書き込める。
+            let length =
+                unsafe { libc::read(libc::STDIN_FILENO, buffer.as_mut_ptr().cast(), buffer.len()) };
+            if let Ok(length) = usize::try_from(length) {
+                return Ok(length);
+            }
+            let err = io::Error::last_os_error();
+            // 端末などの設定は共有されるので、前のコマンドが変えたままにすることがある。
+            if err.kind() != io::ErrorKind::WouldBlock || !clear_nonblocking() {
+                return Err(err);
+            }
+        }
+    }
 }
 
-impl LineReader<File> {
-    /// `io::stdin()` は先読みするので使わず、バッファなしで読む。
-    ///
-    /// 先読みすると、`printf 'cat\nhello\n' | hermish` の `hello` をシェルが
-    /// 取ってしまい、`cat` に届かない。
-    pub fn stdin() -> io::Result<Self> {
-        let fd = io::stdin().as_fd().try_clone_to_owned()?;
-        Ok(LineReader {
-            source: File::from(fd),
-        })
+/// 標準入力を、入力が来るまで待つ設定に戻す。できたら `true`。
+fn clear_nonblocking() -> bool {
+    // SAFETY: 設定を読み書きするだけで、ポインタは渡さない。
+    unsafe {
+        let flags = libc::fcntl(libc::STDIN_FILENO, libc::F_GETFL);
+        flags >= 0 && libc::fcntl(libc::STDIN_FILENO, libc::F_SETFL, flags & !libc::O_NONBLOCK) >= 0
     }
+}
+
+pub struct LineReader<R> {
+    pub source: R,
 }
 
 impl<R: Read> LineReader<R> {
