@@ -4,6 +4,7 @@ mod builtins;
 mod exec;
 mod expand;
 mod fd;
+mod here_doc;
 mod input;
 mod message;
 mod process;

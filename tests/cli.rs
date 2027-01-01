@@ -252,7 +252,7 @@ fn unsupported_constructs_run_none_of_their_lines() {
         "rm keep && rm keep &\n",
         "rm keep || set -e\n",
         "f() {\nrm keep\n}\n",
-        "cat <<E\na\nE\nrm keep\n",
+        "cat <<E\n$a\nE\nrm keep\n",
         "echo $(rm keep)\nrm keep\n",
     ] {
         fs::write(dir.join("keep"), "").unwrap();

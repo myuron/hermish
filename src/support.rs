@@ -96,8 +96,9 @@ impl Checker<'_> {
     /// ときは決まっていないので、いつも展開しないことにする。
     fn redirect(&self, redirect: &Redirect) -> Result<(), Unsupported> {
         let source = || self.source(redirect.span);
-        let RedirectTarget::File(op, word) = &redirect.target else {
-            return Err(self.feature("here-documents are", &source()));
+        let (op, word) = match &redirect.target {
+            RedirectTarget::File(op, word) => (op, word),
+            RedirectTarget::HereDoc(here_doc) => return self.parts(&here_doc.body().parts),
         };
         self.parts(&word.parts)?;
         if matches!(op, RedirectOp::DuplicateInput | RedirectOp::DuplicateOutput) {
@@ -198,10 +199,7 @@ mod tests {
                 "rm a 2>& b",
                 "`<&` or `>&` with a file name is not supported yet: `2>& b`",
             ),
-            (
-                "cat <<E\na\nE",
-                "here-documents are not supported yet: `<<E`",
-            ),
+            ("cat <<E\na $b\nE", "expansion is not supported yet: `$b`"),
             ("ls | wc", "pipelines are not supported yet: `|`"),
             ("sleep 1 &", "asynchronous lists are not supported yet: `&`"),
             (
@@ -239,6 +237,8 @@ mod tests {
             "a; ! b && c || d",
             "[ -d / ]",
             "ls '*' ][",
+            "cat <<E\na\\$b *\nE",
+            "cat <<'E'\n$a\nE",
             ">a b <* 2>&1 3<&'-'",
         ] {
             assert_eq!(check(line), Ok(()), "{line}");

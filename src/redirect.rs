@@ -4,7 +4,6 @@
 //! 子プロセスはそれを引き継ぐ。こうすると、失敗をその場で知らせられ、`posix_spawn` も
 //! 使える。
 
-use std::ffi::{OsStr, c_int};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::{fmt, io};
@@ -12,7 +11,8 @@ use std::{fmt, io};
 use hermish::syntax::ast::{Redirect, RedirectOp, RedirectTarget};
 
 use crate::message::describe;
-use crate::{expand, fd};
+use crate::shell::Shell;
+use crate::{expand, fd, here_doc};
 
 /// リダイレクトで変えたファイル記述子。破棄すると、元に戻す。
 #[derive(Default)]
@@ -44,27 +44,37 @@ impl fmt::Display for Failure {
 
 impl Redirected {
     /// 書かれた順に行い、失敗したらそこでやめる。
-    pub fn apply(&mut self, redirects: &[Redirect]) -> Result<(), Failure> {
+    pub fn apply(&mut self, shell: &Shell, redirects: &[Redirect]) -> Result<(), Failure> {
         self.mentioned = redirects.iter().flat_map(large_numbers).collect();
         redirects
             .iter()
-            .try_for_each(|redirect| self.redirect(redirect))
+            .try_for_each(|redirect| self.redirect(shell, redirect))
     }
 
-    fn redirect(&mut self, redirect: &Redirect) -> Result<(), Failure> {
-        let RedirectTarget::File(op, word) = &redirect.target else {
-            unreachable!("support::check() rejects here-documents");
-        };
-        let default = match op {
-            RedirectOp::Read | RedirectOp::ReadWrite | RedirectOp::DuplicateInput => 0,
-            RedirectOp::Write
-            | RedirectOp::Clobber
-            | RedirectOp::Append
-            | RedirectOp::DuplicateOutput => 1,
+    fn redirect(&mut self, shell: &Shell, redirect: &Redirect) -> Result<(), Failure> {
+        let default = match redirect.target {
+            RedirectTarget::HereDoc(_)
+            | RedirectTarget::File(
+                RedirectOp::Read | RedirectOp::ReadWrite | RedirectOp::DuplicateInput,
+                _,
+            ) => 0,
+            RedirectTarget::File(
+                RedirectOp::Write
+                | RedirectOp::Clobber
+                | RedirectOp::Append
+                | RedirectOp::DuplicateOutput,
+                _,
+            ) => 1,
         };
         let to = redirect.fd.map_or(default, number);
-        let word = expand::word(word);
 
+        let (op, word) = match &redirect.target {
+            RedirectTarget::File(op, word) => (op, expand::word(word)),
+            RedirectTarget::HereDoc(here_doc) => {
+                let body = expand::here_doc(here_doc);
+                return self.place(to, "here-document", || here_doc::open(shell, &body));
+            }
+        };
         let flags = match op {
             RedirectOp::Read => libc::O_RDONLY,
             // `>|` が `>` と違うのは、`set -C` のときだけ。
@@ -80,14 +90,20 @@ impl Redirected {
                 };
             }
         };
-        self.open(&word, flags, to)
+        self.place(to, &word.to_string_lossy(), || fd::open(&word, flags))
     }
 
-    fn open(&mut self, path: &OsStr, flags: c_int, to: RawFd) -> Result<(), Failure> {
+    /// `open` で開いたファイルを `to` に置く。`name` は、エラーに出す名前。
+    fn place(
+        &mut self,
+        to: RawFd,
+        name: &str,
+        open: impl FnOnce() -> io::Result<OwnedFd>,
+    ) -> Result<(), Failure> {
         // 閉じている番号は、開いたファイルがちょうどそこに来ることがあるので、先に控える。
         self.save(to)?;
-        let file = fd::open(path, flags).map_err(|error| Failure {
-            target: path.display().to_string(),
+        let file = open().map_err(|error| Failure {
+            target: name.into(),
             error,
         })?;
         fd::move_to(file, to).map_err(|error| failure(to, error))

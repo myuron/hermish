@@ -3,6 +3,7 @@
 mod common;
 
 use std::fs;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
 
@@ -174,6 +175,90 @@ fn large_numbers_do_not_collide_with_the_shell() {
     }
 }
 
+#[test]
+fn here_documents_become_the_input() {
+    let dir = temp_dir("here_documents");
+    for (script, out) in [
+        ("cat <<E\na  $'\\$b'\nE\necho next", "a  $'$b'\nnext\n"),
+        ("cat <<'E'\n$a `b` \\\nE", "$a `b` \\\n"),
+        ("cat <<-E\n\ta\n\tE", "a\n"),
+        ("cat <<E\nE", ""),
+        ("cat <<A - 3<<B <&3\n1\nA\n2\nB", "2\n"),
+        ("cat <<A; cat <<B\n1\nA\n2\nB", "1\n2\n"),
+        ("cat <<E >f && cat f f\na\nE", "a\na\n"),
+        // コマンドがなくても、本文をコマンドとして読んだりしない。
+        ("<<E\necho a\nE\necho b", "b\n"),
+        ("cd . <<E; echo c\necho a\nE", "c\n"),
+    ] {
+        assert_eq!(run_in(&dir, script), (out.into(), "".into(), 0), "{script}");
+    }
+}
+
+/// パイプの容量を超えても止まらず、読まれなくても困らない。
+#[test]
+fn here_documents_can_be_large() {
+    let dir = temp_dir("here_documents_large");
+    let tmp = dir.join("tmp");
+    fs::create_dir(&tmp).unwrap();
+    for size in [4096, 65536, 65537, 1_000_000] {
+        let body = "x".repeat(size - 1);
+        let script = format!("cat <<E >f\n{body}\nE\ntrue <<E\n{body}\nE\n");
+        for tmpdir in [&tmp, &dir.join("missing")] {
+            let output = run(hermish().current_dir(&dir).env("TMPDIR", tmpdir), &script);
+            assert_eq!(stderr(&output), "", "{size}");
+            assert_eq!(output.status.code(), Some(0), "{size}");
+            let copy = fs::read_to_string(dir.join("f")).unwrap();
+            assert!(copy.len() == size && copy.trim_end() == body, "{size}");
+        }
+    }
+    // 一時ファイルを残さない。
+    assert_eq!(fs::read_dir(&tmp).unwrap().count(), 0);
+}
+
+/// 本文の一時ファイルをシェルが書けなくても、失敗するのは、そのコマンドだけ。
+#[test]
+fn a_here_document_that_cannot_be_stored_is_an_error() {
+    let dir = temp_dir("here_documents_limit");
+    let script = format!("cat <<E\n{}\nE\necho next\n", "a".repeat(100_000));
+    let mut command = hermish();
+    command.current_dir(&dir);
+    // SAFETY: fork と exec の間で呼ぶのは、非同期シグナル安全な関数だけ。
+    unsafe {
+        command.pre_exec(|| {
+            let limit = libc::rlimit {
+                rlim_cur: 1024,
+                rlim_max: 1024,
+            };
+            libc::setrlimit(libc::RLIMIT_FSIZE, &limit);
+            Ok(())
+        });
+    }
+    let output = run(&mut command, &script);
+    assert_eq!(stdout(&output), "next\n");
+    assert_eq!(
+        stderr(&output),
+        "hermish: line 1: here-document: File too large\n"
+    );
+}
+
+#[test]
+fn here_documents_do_not_depend_on_the_umask() {
+    let dir = temp_dir("here_documents_umask");
+    let body = "a".repeat(100_000);
+    let mut command = hermish();
+    command.current_dir(&dir);
+    // SAFETY: fork と exec の間で呼ぶのは、非同期シグナル安全な関数だけ。
+    unsafe {
+        command.pre_exec(|| {
+            libc::umask(0o777);
+            Ok(())
+        });
+    }
+    let output = run(&mut command, &format!("cat <<E\n{body}\nE\n"));
+    assert_eq!(stderr(&output), "");
+    assert_eq!(stdout(&output).trim_end(), body);
+}
+
 /// 開いたままのファイル記述子が残ると、パイプの相手が入力の終わりに気づけない。
 #[test]
 fn commands_get_no_extra_descriptors() {
@@ -186,6 +271,8 @@ fn commands_get_no_extra_descriptors() {
         format!("{list} 2>f <f"),
         format!("echo a >f 5>g; cd . >f 3<f; cat <none; {list}"),
         format!("{list} 9>&-"),
+        format!("{list} <<E\na\nE\n"),
+        format!("{list} <<E\n{}\nE\n", "a".repeat(100_000)),
     ] {
         assert_eq!(run_in(&dir, &script).0, expected, "{script}");
     }

@@ -21,6 +21,16 @@ pub fn allow_waiting() {
     unsafe { libc::signal(libc::SIGCHLD, libc::SIG_DFL) };
 }
 
+/// `write` がファイルの大きさの制限を超えても、シェルを終わらせず、エラーにする。
+pub fn without_size_signal<T>(write: impl FnOnce() -> T) -> T {
+    // SAFETY: 無視するようにして、元の設定に戻すだけ。ハンドラは置かない。
+    let old = unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_IGN) };
+    let result = write();
+    // SAFETY: 上と同じ。
+    unsafe { libc::signal(libc::SIGXFSZ, old) };
+    result
+}
+
 /// Ctrl-C などで、実行中のコマンドだけが止まり、シェルは残るようにする。
 ///
 /// `SIG_IGN` にすると子プロセスも無視するようになる。ハンドラなら exec のときに

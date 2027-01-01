@@ -72,6 +72,46 @@ pub fn copy_to(from: RawFd, to: RawFd) -> io::Result<()> {
     }
 }
 
+/// 読む側と書く側。どちらも、シェルだけが使う番号で、子プロセスには渡らない。
+pub fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
+    let mut ends = [0; 2];
+    // SAFETY: `ends` には2つ書き込める。返った番号は、ほかの誰も持っていない。
+    let (reader, writer) = unsafe {
+        check(libc::pipe(ends.as_mut_ptr()))?;
+        (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1]))
+    };
+    Ok((
+        copy_aside(reader.as_raw_fd(), &[])?,
+        copy_aside(writer.as_raw_fd(), &[])?,
+    ))
+}
+
+/// 読み書きで待たずに、エラーを返すようにする。
+pub fn set_nonblocking(fd: RawFd) -> io::Result<()> {
+    // SAFETY: 設定を読み書きするだけで、ポインタは渡さない。
+    unsafe {
+        let flags = check(libc::fcntl(fd, libc::F_GETFL))?;
+        check(libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK))?;
+    }
+    Ok(())
+}
+
+/// 自分だけが読み書きできる、新しいファイルを作る。`template` の最後の `XXXXXX` を、
+/// 使われていない名前に変える。子プロセスには渡らない。
+pub fn create_temporary(template: CString) -> io::Result<(CString, OwnedFd)> {
+    let template = template.into_raw();
+    // SAFETY: `template` は書き換えてよい文字列で、長さは変わらない。返った番号は、
+    // ほかの誰も持っていない。
+    unsafe {
+        let fd = check(libc::mkstemp(template));
+        let path = CString::from_raw(template);
+        let file = OwnedFd::from_raw_fd(fd?);
+        // umask によっては、自分でも開き直せない。
+        check(libc::fchmod(file.as_raw_fd(), 0o600))?;
+        Ok((path, copy_aside(file.as_raw_fd(), &[])?))
+    }
+}
+
 /// 閉じる。もともと開いていなくてもよい。
 pub fn close(fd: RawFd) {
     // SAFETY: `fd` を OwnedFd で持たないのは、呼ぶ側の責任。

@@ -5,7 +5,7 @@
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 
-use hermish::syntax::ast::{PartKind, Word, WordPart};
+use hermish::syntax::ast::{HereDoc, PartKind, Word, WordPart};
 
 pub fn words(words: &[Word]) -> Vec<OsString> {
     words.iter().map(word).collect()
@@ -15,6 +15,13 @@ pub fn word(word: &Word) -> OsString {
     let mut value = Vec::new();
     append(&word.parts, &mut value);
     OsString::from_vec(value)
+}
+
+/// ヒアドキュメントの本文。
+pub fn here_doc(here_doc: &HereDoc) -> Vec<u8> {
+    let mut value = Vec::new();
+    append(&here_doc.body().parts, &mut value);
+    value
 }
 
 fn append(parts: &[WordPart], value: &mut Vec<u8>) {

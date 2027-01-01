@@ -63,7 +63,7 @@ fn command(shell: &mut Shell, command: &Command) -> Flow {
     let builtin = words.first().and_then(|name| builtins::find(name));
 
     let mut redirected = Redirected::default();
-    if let Err(err) = redirected.apply(&command.redirects) {
+    if let Err(err) = redirected.apply(shell, &command.redirects) {
         return redirection_failure(shell, &err, builtin.is_some_and(|found| found.special));
     }
     if let Some(builtin) = builtin {
