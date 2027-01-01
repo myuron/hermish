@@ -74,6 +74,16 @@ POSIX.1-2024 のシェル文法は、全体を読み取って構文木にでき�
 
 ## 開発
 
+開発環境は [Nix](https://nixos.org/download/) の flake で管理しています。Rust、rust-analyzer、動きを見比べる bash と dash が、決まったバージョンで揃います。対応しているのは Linux と、Apple シリコンの Mac です。
+
+```sh
+nix develop
+```
+
+flakes を有効にしていなければ、`nix --extra-experimental-features 'nix-command flakes' develop` で入れます。道具は `flake.nix` で増やし、バージョンは `nix flake update` で上げます。CI も同じ環境を使います。
+
+環境に入ったら、次のコマンドで動かせます。
+
 ```sh
 cargo run
 ```
