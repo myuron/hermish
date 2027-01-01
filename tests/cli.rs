@@ -88,11 +88,23 @@ fn missing_command_is_127_and_the_shell_goes_on() {
     assert_eq!(output.status.code(), Some(127));
     assert_eq!(
         stderr(&output),
-        "hermish: no-such-command: command not found\n"
+        "hermish: line 1: no-such-command: command not found\n"
     );
 
     let output = run(&mut hermish(), "no-such-command\necho still here\n");
     assert_eq!(stdout(&output), "still here\n");
+}
+
+#[test]
+fn errors_name_the_line() {
+    let script = "\n\\\necho a\n# b\ncd /no/such/dir\n./none 'c\nd'\nexit x\n";
+    let output = run(&mut hermish(), script);
+    assert_eq!(
+        stderr(&output),
+        "hermish: line 5: cd: /no/such/dir: No such file or directory\n\
+         hermish: line 6: ./none: No such file or directory\n\
+         hermish: line 8: exit: x: numeric argument required\n"
+    );
 }
 
 /// いつも書き込みに失敗する `/dev/full` は、Linux にしかない。
@@ -157,7 +169,7 @@ fn unsupported_syntax_stops_a_script_before_it_runs_anything_wrong() {
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(
         stderr(&output),
-        "hermish: redirection is not supported yet: `> keep`\n"
+        "hermish: line 1: redirection is not supported yet: `> keep`\n"
     );
     assert_eq!(stdout(&output), "");
     assert!(dir.join("keep").exists());
@@ -241,7 +253,7 @@ fn quoting_a_name_still_finds_the_command() {
     let output = run(&mut hermish(), "'if'\n''\n");
     assert_eq!(
         stderr(&output),
-        "hermish: if: command not found\nhermish: : command not found\n"
+        "hermish: line 1: if: command not found\nhermish: line 2: : command not found\n"
     );
 }
 
@@ -287,14 +299,17 @@ fn failed_cd_stays_where_it_was() {
     for bad in ["cd missing", "cd file", "cd missing/..", "cd a b", "cd -x"] {
         let output = run(hermish().current_dir(&dir), &format!("{bad}\n"));
         assert_eq!(output.status.code(), Some(1), "{bad}");
-        assert!(stderr(&output).starts_with("hermish: cd: "), "{bad}");
+        assert!(
+            stderr(&output).starts_with("hermish: line 1: cd: "),
+            "{bad}"
+        );
 
         let output = run(hermish().current_dir(&dir), &format!("{bad}\n/bin/pwd\n"));
         assert_eq!(stdout(&output), format!("{}\n", dir.display()), "{bad}");
     }
 
     let output = run(hermish().env_remove("HOME"), "cd\n");
-    assert_eq!(stderr(&output), "hermish: cd: HOME not set\n");
+    assert_eq!(stderr(&output), "hermish: line 1: cd: HOME not set\n");
 }
 
 #[test]

@@ -130,6 +130,15 @@ fn unsupported_syntax_does_not_end_the_session() {
     assert_eq!(shell.exit_code(), Some(3));
 }
 
+/// 行番号は、スクリプトの場所を探すためのもの。
+#[test]
+fn errors_do_not_name_a_line() {
+    let mut shell = Session::start();
+    shell.expect("$ ");
+    shell.send("no-such-command\n");
+    shell.expect("\nhermish: no-such-command: command not found\r\n$ ");
+}
+
 #[test]
 fn prompts_for_the_rest_of_an_unfinished_command() {
     let mut shell = Session::start();

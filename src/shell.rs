@@ -21,6 +21,8 @@ pub struct Shell {
     pub env: HashMap<OsString, OsString>,
     /// 直前のコマンドの終了ステータス。
     pub last_status: u8,
+    /// 実行中のコマンドが始まる行。
+    line: usize,
     interactive: bool,
 }
 
@@ -29,6 +31,7 @@ impl Shell {
         let mut shell = Shell {
             env: std::env::vars_os().collect(),
             last_status: 0,
+            line: 1,
             // 対話かどうかは、POSIX の sh と同じく標準入力と標準エラーで決める。
             interactive: io::stdin().is_terminal() && io::stderr().is_terminal(),
         };
@@ -88,11 +91,8 @@ impl Shell {
                         if self.interactive && err.is_incomplete() {
                             message::write("\n");
                         }
-                        let flow = match self.interactive {
-                            true => self.reject(&err),
-                            false => self.reject(format_args!("line {}: {err}", err.line)),
-                        };
-                        if let Flow::Exit(status) = flow {
+                        self.line = err.line;
+                        if let Flow::Exit(status) = self.reject(&err) {
                             return status;
                         }
                     }
@@ -103,6 +103,9 @@ impl Shell {
 
     /// 実行する。まだ実行できないコマンドなら、何もせずに、その理由を返す。
     fn run_list(&mut self, list: &List, text: &[u8]) -> Result<Flow, String> {
+        if let Some(item) = list.items.first() {
+            self.line = item.and_or.first.commands[0].line;
+        }
         let Some(command) = command::from_list(list, text).map_err(|err| err.to_string())? else {
             return Ok(Flow::Continue);
         };
@@ -120,13 +123,21 @@ impl Shell {
         Ok(Flow::Continue)
     }
 
+    /// エラーを出す。対話でなければ、どこで起きたかがわかるように、行番号を付ける。
+    pub fn error(&self, text: impl Display) {
+        match self.interactive {
+            true => message::error(text),
+            false => message::error(format_args!("line {}: {text}", self.line)),
+        }
+    }
+
     /// 正しく実行できないコマンドを断る。
     ///
     /// 構文が間違っていると、続きの行は、断ったコマンドの一部かもしれない。単独で実行
     /// すると危ないので、対話でなければ終わり、対話なら、貼り付けなどですでに届いている
     /// 行を捨てる。
     fn reject(&mut self, message: impl Display) -> Flow {
-        message::error(message);
+        self.error(message);
         self.last_status = 2;
         if !self.interactive {
             return Flow::Exit(2);

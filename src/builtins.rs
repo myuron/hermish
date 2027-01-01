@@ -8,7 +8,6 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 use crate::exec::describe;
-use crate::message;
 use crate::shell::Shell;
 
 /// コマンドのあと、シェルを続けるか終えるか。
@@ -74,7 +73,7 @@ fn exit(shell: &mut Shell, args: &[OsString]) -> Flow {
         [status] => match status.to_str().and_then(|s| s.parse::<i64>().ok()) {
             Some(status) => Flow::Exit((status & 0xff) as u8),
             None => {
-                message::error(format_args!(
+                shell.error(format_args!(
                     "exit: {}: numeric argument required",
                     status.display()
                 ));
@@ -82,7 +81,7 @@ fn exit(shell: &mut Shell, args: &[OsString]) -> Flow {
             }
         },
         _ => {
-            message::error("exit: too many arguments");
+            shell.error("exit: too many arguments");
             shell.last_status = 1;
             Flow::Continue
         }
@@ -94,7 +93,7 @@ fn cd(shell: &mut Shell, args: &[OsString]) -> Flow {
     shell.last_status = match change_dir(shell, args) {
         Ok(()) => 0,
         Err(message) => {
-            message::error(format_args!("cd: {message}"));
+            shell.error(format_args!("cd: {message}"));
             1
         }
     };
