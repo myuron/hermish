@@ -201,6 +201,26 @@ fn path_is_searched_in_order() {
     assert_eq!(stdout(&output), "b\n");
 }
 
+/// 他人だけが実行できるファイルは、自分には実行できない。
+#[test]
+fn path_search_skips_files_the_user_cannot_execute() {
+    // SAFETY: 何も変えず、失敗もしない。
+    if unsafe { libc::geteuid() } == 0 {
+        // root は、誰かが実行できるファイルなら実行できる。
+        return;
+    }
+    let dir = temp_dir("path_permission");
+    for (name, mode) in [("a", 0o611), ("b", 0o755)] {
+        fs::create_dir(dir.join(name)).unwrap();
+        let tool = dir.join(name).join("tool");
+        fs::write(&tool, format!("#!/bin/sh\necho {name}\n")).unwrap();
+        fs::set_permissions(&tool, fs::Permissions::from_mode(mode)).unwrap();
+    }
+    let path = format!("{0}/a:{0}/b", dir.display());
+    let output = run(hermish().env("PATH", path), "tool\n");
+    assert_eq!(stdout(&output), "b\n");
+}
+
 #[test]
 fn command_killed_by_a_signal_is_128_plus_the_signal() {
     let dir = temp_dir("signal");

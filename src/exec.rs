@@ -1,9 +1,8 @@
 //! 外部コマンドを探して実行し、終わるのを待つ。
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::{CString, OsStr, OsString};
 use std::io::{self, ErrorKind};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use crate::command::Command;
@@ -60,12 +59,23 @@ fn find_program(name: &OsStr, path: Option<&OsString>) -> Option<PathBuf> {
         if !metadata.is_file() {
             continue;
         }
-        if metadata.permissions().mode() & 0o111 != 0 {
+        if is_executable(&candidate) {
             return Some(candidate);
         }
         not_executable.get_or_insert(candidate);
     }
     not_executable
+}
+
+/// 自分に実行する権限があるか。
+fn is_executable(path: &Path) -> bool {
+    let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: `path` はヌル文字で終わる文字列。
+    let result =
+        unsafe { libc::faccessat(libc::AT_FDCWD, path.as_ptr(), libc::X_OK, libc::AT_EACCESS) };
+    result == 0
 }
 
 /// Rust が付ける「(os error 2)」を除いたエラーの説明。
