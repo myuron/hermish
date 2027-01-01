@@ -6,7 +6,7 @@ use std::ffi::OsString;
 use std::io::{self, ErrorKind};
 use std::os::fd::OwnedFd;
 
-use hermish::syntax::ast::{AndOr, Command, CommandKind, Connector, List, Pipeline, Redirect};
+use hermish::syntax::ast::{AndOr, Command, CommandKind, Connector, List, Pipeline};
 
 use crate::builtins::{self, Builtin, Flow};
 use crate::message::{self, describe};
@@ -91,8 +91,14 @@ fn connected(shell: &mut Shell, commands: &[Command]) -> Flow {
 
     // 終了ステータスは最後のコマンドのものでも、全部を待つ。
     let mut last = Ended::Exited(0);
+    let mut stopped = false;
     for child in children {
         last = wait(child);
+        stopped |= last == Ended::Signaled(libc::SIGINT);
+    }
+    // 先に終わっていた最後のコマンドが成功でも、Ctrl-C で止めたのは、この行全体。
+    if stopped && signals::interrupted() {
+        last = Ended::Signaled(libc::SIGINT);
     }
     // 実行中に届いた Ctrl-C は、コマンドが受け取った。次のコマンドには影響しない。
     signals::forget_interrupt();
@@ -108,16 +114,16 @@ struct Ends {
     next: Option<OwnedFd>,
 }
 
-/// 実行する直前の単純コマンド。
-struct Simple<'a> {
+/// 実行する直前の単純コマンド。語は展開してある。
+struct Simple {
     /// コマンド名と引数。リダイレクトだけなら空。
     words: Vec<OsString>,
     builtin: Option<Builtin>,
-    redirects: &'a [Redirect],
+    redirects: Vec<redirect::Action>,
 }
 
-impl<'a> Simple<'a> {
-    fn new(command: &'a Command) -> Self {
+impl Simple {
+    fn new(command: &Command) -> Self {
         let CommandKind::Simple(simple) = &command.kind else {
             unreachable!("support::check() rejects other commands");
         };
@@ -125,7 +131,7 @@ impl<'a> Simple<'a> {
         Simple {
             builtin: words.first().and_then(|name| builtins::find(name)),
             words,
-            redirects: &command.redirects,
+            redirects: redirect::expand(&command.redirects),
         }
     }
 
@@ -146,7 +152,7 @@ fn command(shell: &mut Shell, command: &Command) -> Flow {
     }
 
     let mut redirected = Redirected::default();
-    if let Err(err) = redirected.apply(shell, command.redirects) {
+    if let Err(err) = redirected.apply(shell, &command.redirects) {
         // コマンドは実行しない。特殊組み込みなら、シェルも終える(XCU 2.8.1)。
         let ended = redirection_failed(shell, &err);
         return match command.builtin {
@@ -199,7 +205,7 @@ fn start(shell: &mut Shell, command: &Simple, ends: &mut Ends) -> Started {
     let in_pipeline = ends.input.is_some() || ends.output.is_some();
     let fork = !command.is_external()
         || signals::spawn_would_reset()
-        || in_pipeline && redirect::needs_own_process(command.redirects);
+        || in_pipeline && redirect::needs_own_process(&command.redirects);
     if fork {
         return match process::fork() {
             Ok(Some(pid)) => {
@@ -260,7 +266,7 @@ fn connect(
         None => Ok(()),
     });
     connected
-        .and_then(|()| redirected.apply(shell, command.redirects))
+        .and_then(|()| redirected.apply(shell, &command.redirects))
         .map_err(|err| redirection_failed(shell, &err))
 }
 
@@ -277,7 +283,7 @@ fn redirection_failed(shell: &Shell, err: &redirect::Failure) -> Ended {
 fn find(shell: &Shell, command: &Simple) -> Result<Image, Ended> {
     let name = &command.words[0];
     let Some(program) = find_program(shell, name) else {
-        shell.error(format_args!("{}: command not found", name.display()));
+        shell.error(format_args!("{}: command not found", message::name(name)));
         return Err(NOT_FOUND);
     };
     Image::new(program, &command.words, &shell.env)
@@ -286,7 +292,7 @@ fn find(shell: &Shell, command: &Simple) -> Result<Image, Ended> {
 
 fn cannot_execute(shell: &Shell, command: &Simple, err: &io::Error) -> Ended {
     let name = command.words.first().map(OsString::as_os_str);
-    let name = name.unwrap_or_default().display();
+    let name = message::name(name.unwrap_or_default());
     shell.error(format_args!("{name}: {}", describe(err)));
     match err.kind() {
         ErrorKind::NotFound => NOT_FOUND,

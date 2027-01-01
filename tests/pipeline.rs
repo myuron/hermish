@@ -114,6 +114,23 @@ fn large_data_goes_through() {
     assert!(fs::read_to_string(dir.join("out")).unwrap() == data);
 }
 
+/// シェル自身がエラーを書くとき、それを読むコマンドは、まだ始まっていない。
+#[test]
+fn a_long_error_does_not_fill_the_pipe() {
+    let dir = temp_dir("pipeline_long_error");
+    let name = "a".repeat(100_000);
+    for script in [
+        format!("{name} 2>&1 | cat; echo done"),
+        format!("./{name} 2>&1 | cat; echo done"),
+        format!("cat 2>&1 <{name} | cat; echo done"),
+    ] {
+        let (stdout, stderr, status) = run_in(&dir, &script);
+        assert!(stdout.starts_with("hermish: line 1: "));
+        assert!(stdout.len() < 2000 && stdout.ends_with("\ndone\n"));
+        assert_eq!((&*stderr, status), ("", 0));
+    }
+}
+
 /// 前のコマンドが残した結果を、次の行で使える。
 #[test]
 fn waits_for_every_command() {

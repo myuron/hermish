@@ -32,25 +32,16 @@ pub fn open(path: &OsStr, flags: c_int) -> io::Result<OwnedFd> {
 }
 
 /// `fd` の複製を、シェルだけが使う番号に作る。子プロセスには渡らない。
-///
-/// 10以上でも、`avoid` にある番号は使わない。
-pub fn copy_aside(fd: RawFd, avoid: &[RawFd]) -> io::Result<OwnedFd> {
-    let mut from = FIRST_INTERNAL;
-    loop {
-        // SAFETY: 返った番号は、ほかの誰も持っていない。
-        let copy = unsafe {
-            let copy = check(libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, from));
-            OwnedFd::from_raw_fd(copy.map_err(|err| match err.raw_os_error() {
-                // `from` が、開ける数の上限を超えている。
-                Some(libc::EINVAL) => io::Error::from_raw_os_error(libc::EMFILE),
-                _ => err,
-            })?)
-        };
-        let number = copy.as_raw_fd();
-        if !avoid.contains(&number) {
-            return Ok(copy);
-        }
-        from = number + 1;
+pub fn copy_aside(fd: RawFd) -> io::Result<OwnedFd> {
+    // SAFETY: 返った番号は、ほかの誰も持っていない。
+    unsafe {
+        let copy = check(libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, FIRST_INTERNAL));
+        let copy = copy.map_err(|err| match err.raw_os_error() {
+            // 番号が、開ける数の上限を超えている。
+            Some(libc::EINVAL) => io::Error::from_raw_os_error(libc::EMFILE),
+            _ => err,
+        })?;
+        Ok(OwnedFd::from_raw_fd(copy))
     }
 }
 
@@ -81,8 +72,8 @@ pub fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
         (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1]))
     };
     Ok((
-        copy_aside(reader.as_raw_fd(), &[])?,
-        copy_aside(writer.as_raw_fd(), &[])?,
+        copy_aside(reader.as_raw_fd())?,
+        copy_aside(writer.as_raw_fd())?,
     ))
 }
 
@@ -108,7 +99,7 @@ pub fn create_temporary(template: CString) -> io::Result<(CString, OwnedFd)> {
         let file = OwnedFd::from_raw_fd(fd?);
         // umask によっては、自分でも開き直せない。
         check(libc::fchmod(file.as_raw_fd(), 0o600))?;
-        Ok((path, copy_aside(file.as_raw_fd(), &[])?))
+        Ok((path, copy_aside(file.as_raw_fd())?))
     }
 }
 
@@ -136,10 +127,30 @@ pub fn write_all(fd: RawFd, mut bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-/// 開いているか。
-pub fn is_open(fd: RawFd) -> bool {
+/// 利用者に見えるものか。開いていなければ `None`。
+///
+/// シェルだけが使うものには、子プロセスに渡さない印を、いつも付けてある。利用者が使う
+/// ものには付かず、印の付いたものを親から受け継ぐこともない。
+fn is_visible(fd: RawFd) -> Option<bool> {
     // SAFETY: 設定を読むだけで、ポインタは渡さない。
-    unsafe { libc::fcntl(fd, libc::F_GETFD) >= 0 }
+    let flags = check(unsafe { libc::fcntl(fd, libc::F_GETFD) }).ok()?;
+    Some(flags & libc::FD_CLOEXEC == 0)
+}
+
+/// 利用者から見て、開いているか。
+pub fn is_open(fd: RawFd) -> bool {
+    is_visible(fd) == Some(true)
+}
+
+/// シェルが、自分のために開いているものか。
+pub fn is_internal(fd: RawFd) -> bool {
+    fd >= FIRST_INTERNAL && is_visible(fd) == Some(false)
+}
+
+/// [`copy_to`] で置き換えた番号を、またシェルだけが使うものにする。
+pub fn make_internal(fd: RawFd) {
+    // SAFETY: 設定を変えるだけで、ポインタは渡さない。
+    unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
 }
 
 pub fn is_bad_descriptor(err: &io::Error) -> bool {
