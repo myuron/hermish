@@ -14,11 +14,14 @@ use crate::process::{self, Ended, Image};
 use crate::redirect::{self, Redirected};
 use crate::search::find_program;
 use crate::shell::Shell;
+use crate::variables::{ReadOnly, Variables};
 use crate::{expand, fd, signals};
 
 const FAILED: Ended = Ended::Exited(1);
 const NOT_EXECUTABLE: Ended = Ended::Exited(126);
 const NOT_FOUND: Ended = Ended::Exited(127);
+/// 対話でないシェルが終わる誤り。
+const FATAL: Ended = Ended::Exited(2);
 
 /// 左から順に実行する。終了ステータスは `shell.last_status` に入る。
 pub fn list(shell: &mut Shell, list: &List) -> Flow {
@@ -77,7 +80,7 @@ fn connected(shell: &mut Shell, commands: &[Command]) -> Flow {
                 }
                 Err(err) => {
                     shell.error(format_args!("cannot create a pipe: {}", describe(&err)));
-                    children.push(Err(FAILED));
+                    children.push(Err(FAILED.into()));
                     break;
                 }
             }
@@ -93,7 +96,7 @@ fn connected(shell: &mut Shell, commands: &[Command]) -> Flow {
     let mut last = Ended::Exited(0);
     let mut stopped = false;
     for child in children {
-        last = wait(child);
+        last = child.map_or_else(NotStarted::ended, process::wait);
         stopped |= last == Ended::Signaled(libc::SIGINT);
     }
     // 先に終わっていた最後のコマンドが成功でも、Ctrl-C で止めたのは、この行全体。
@@ -148,8 +151,11 @@ fn command(shell: &mut Shell, command: &Command) -> Flow {
     shell.line = command.line;
     let command = Simple::new(command);
     if command.is_external() {
-        let started = launch(shell, &command, &mut Ends::default());
-        let ended = wait(started);
+        let ended = match launch(shell, &command, &mut Ends::default()) {
+            Ok(pid) => process::wait(pid),
+            Err(NotStarted::Ended(ended)) => ended,
+            Err(NotStarted::Fatal) => return shell.fatal(FATAL.status()),
+        };
         signals::forget_interrupt();
         return finish(shell, ended);
     }
@@ -159,9 +165,7 @@ fn command(shell: &mut Shell, command: &Command) -> Flow {
         // コマンドは実行しない。特殊組み込みなら、シェルも終える(XCU 2.8.1)。
         let ended = redirection_failed(shell, &err);
         return match command.builtin {
-            Some(builtin) if builtin.special && ended == FAILED => {
-                builtins::special_failure(shell, ended.status())
-            }
+            Some(builtin) if builtin.special && ended == FAILED => shell.fatal(ended.status()),
             _ => finish(shell, ended),
         };
     }
@@ -170,42 +174,76 @@ fn command(shell: &mut Shell, command: &Command) -> Flow {
 
 /// 組み込みコマンドか、コマンド名のないコマンドを、今のプロセスで実行する。
 fn run_here(shell: &mut Shell, command: &Simple) -> Flow {
-    let Some(builtin) = command.builtin else {
-        assign(shell, command.assignments);
-        shell.last_status = 0;
-        return Flow::Continue;
-    };
-    let args = &command.words[1..];
     // 特殊組み込みの前の代入は、終わったあとも残る(XCU 2.9.1.2)。
-    if builtin.special {
-        assign(shell, command.assignments);
-        return (builtin.run)(shell, args);
-    }
-    assign_temporarily(shell, command.assignments);
-    let flow = (builtin.run)(shell, args);
+    let lasting = command.builtin.is_none_or(|builtin| builtin.special);
+    let set = match lasting {
+        true => Variables::set,
+        false => Variables::set_temporarily,
+    };
+    let flow = match assign(shell, command.assignments, set) {
+        Err(Fatal) => shell.fatal(FATAL.status()),
+        Ok(()) => match command.builtin {
+            Some(builtin) => (builtin.run)(shell, &command.words[1..]),
+            None => {
+                shell.last_status = 0;
+                Flow::Continue
+            }
+        },
+    };
     shell.variables.end_temporary();
     flow
 }
 
+/// 代入の誤り。もう知らせてある。対話でないシェルは終わる(XCU 2.8.1)。
+struct Fatal;
+
 /// 左から順に代入する。あとの値では、前に代入した変数を使える。
-fn assign(shell: &mut Shell, assignments: &[Assignment]) {
+///
+/// `set` が `set_temporarily` なら、終わったら `end_temporary` を呼ぶこと。
+fn assign(
+    shell: &mut Shell,
+    assignments: &[Assignment],
+    set: fn(&mut Variables, &str, Vec<u8>) -> Result<(), ReadOnly>,
+) -> Result<(), Fatal> {
     for Assignment { name, value, .. } in assignments {
-        shell.variables.set(name, expand::value(value));
+        if let Err(err) = set(&mut shell.variables, name, expand::value(value)) {
+            shell.error(err);
+            return Err(Fatal);
+        }
+    }
+    Ok(())
+}
+
+/// 起動したプロセスの番号。起動できなければ、その理由。
+type Started = Result<libc::pid_t, NotStarted>;
+
+/// コマンドを始めずに終えた。理由は、もう知らせてある。
+enum NotStarted {
+    /// コマンドが、こう終わったことにする。
+    Ended(Ended),
+    Fatal,
+}
+
+impl From<Ended> for NotStarted {
+    fn from(ended: Ended) -> Self {
+        NotStarted::Ended(ended)
     }
 }
 
-/// 1つのコマンドの間だけ代入する。終わったら `end_temporary` を呼ぶこと。
-fn assign_temporarily(shell: &mut Shell, assignments: &[Assignment]) {
-    for Assignment { name, value, .. } in assignments {
-        shell.variables.set_temporarily(name, expand::value(value));
+impl From<Fatal> for NotStarted {
+    fn from(Fatal: Fatal) -> Self {
+        NotStarted::Fatal
     }
 }
 
-/// 起動したプロセスの番号。起動できなければ、終わったことにした結果。
-type Started = Result<libc::pid_t, Ended>;
-
-fn wait(started: Started) -> Ended {
-    started.map_or_else(|ended| ended, process::wait)
+impl NotStarted {
+    /// サブシェルの中なら、どちらでも、そのサブシェルが終わるだけ。
+    fn ended(self) -> Ended {
+        match self {
+            NotStarted::Ended(ended) => ended,
+            NotStarted::Fatal => FATAL,
+        }
+    }
 }
 
 /// 子プロセスで実行し始める。
@@ -214,7 +252,7 @@ fn wait(started: Started) -> Ended {
 /// まだ始めていないコマンドは始めず、見逃したかもしれないコマンドには送り直す。
 fn launch(shell: &mut Shell, command: &Simple, ends: &mut Ends) -> Started {
     if signals::interrupted() {
-        return Err(Ended::Signaled(libc::SIGINT));
+        return Err(Ended::Signaled(libc::SIGINT).into());
     }
     let started = start(shell, command, ends);
     if let Ok(pid) = started
@@ -230,6 +268,8 @@ fn start(shell: &mut Shell, command: &Simple, ends: &mut Ends) -> Started {
     let in_pipeline = ends.input.is_some() || ends.output.is_some();
     let fork = !command.is_external()
         || signals::spawn_would_reset()
+        // 代入の誤りは、パイプに出ることがある。シェルが書くと、読む相手を始める前に止まる。
+        || in_pipeline && !command.assignments.is_empty()
         || in_pipeline && redirect::needs_own_process(&command.redirects);
     if fork {
         return match process::fork() {
@@ -241,7 +281,7 @@ fn start(shell: &mut Shell, command: &Simple, ends: &mut Ends) -> Started {
                 let ended = run_in_child(shell, command, std::mem::take(ends));
                 process::exit(ended.status())
             }
-            Err(err) => Err(cannot_execute(shell, command, &err)),
+            Err(err) => Err(cannot_execute(shell, command, &err).into()),
         };
     }
 
@@ -249,9 +289,9 @@ fn start(shell: &mut Shell, command: &Simple, ends: &mut Ends) -> Started {
     // 待つと、相手が入力の終わりに気づけない。ここを出るときに閉じる。
     let mut redirected = Redirected::default();
     connect(shell, command, ends, &mut redirected)?;
-    prepare(shell, command)?
-        .spawn()
-        .map_err(|err| cannot_execute(shell, command, &err))
+    let image = prepare(shell, command)?;
+    let started = image.spawn();
+    started.map_err(|err| cannot_execute(shell, command, &err).into())
 }
 
 /// `fork` した子プロセスの側。
@@ -265,7 +305,7 @@ fn run_in_child(shell: &mut Shell, command: &Simple, mut ends: Ends) -> Ended {
     if command.is_external() {
         return match prepare(shell, command) {
             Ok(image) => cannot_execute(shell, command, &image.exec()),
-            Err(ended) => ended,
+            Err(err) => err.ended(),
         };
     }
     Ended::Exited(match run_here(shell, command) {
@@ -304,9 +344,11 @@ fn redirection_failed(shell: &Shell, err: &redirect::Failure) -> Ended {
 }
 
 /// 外部コマンドを起動する準備をする。前に書かれた代入は、そのコマンドにだけ伝わる。
-fn prepare(shell: &mut Shell, command: &Simple) -> Result<Image, Ended> {
-    assign_temporarily(shell, command.assignments);
-    let image = find(shell, command);
+fn prepare(shell: &mut Shell, command: &Simple) -> Result<Image, NotStarted> {
+    let image = match assign(shell, command.assignments, Variables::set_temporarily) {
+        Ok(()) => find(shell, command).map_err(NotStarted::from),
+        Err(err) => Err(err.into()),
+    };
     shell.variables.end_temporary();
     image
 }

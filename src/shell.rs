@@ -34,7 +34,8 @@ impl Shell {
         };
         // 引き継いだ PWD が実際の現在地と違うことがあるので、合わせておく。
         if let Ok(cwd) = builtins::logical_cwd(&shell) {
-            shell.variables.set("PWD", cwd.into_os_string().into_vec());
+            // 読み取り専用の変数は、まだない。
+            _ = shell.variables.set("PWD", cwd.into_os_string().into_vec());
             shell.variables.export("PWD");
         }
         shell
@@ -109,6 +110,16 @@ impl Shell {
         }
     }
 
+    /// 続けてはいけない誤りのあと、どうするか。対話でなければ終わり、対話なら、残りを
+    /// やめて新しい入力を待つ(XCU 2.8.1)。
+    pub fn fatal(&mut self, status: u8) -> Flow {
+        self.last_status = status;
+        match self.interactive {
+            true => Flow::Interrupted,
+            false => Flow::Exit(status),
+        }
+    }
+
     /// 正しく実行できないコマンドを断る。
     ///
     /// 構文が間違っていると、続きの行は、断ったコマンドの一部かもしれない。単独で実行
@@ -116,12 +127,10 @@ impl Shell {
     /// 行を捨てる。
     fn reject(&mut self, message: impl Display) -> Flow {
         self.error(message);
-        self.last_status = 2;
-        if !self.interactive {
-            return Flow::Exit(2);
+        if self.interactive {
+            input::discard_typed_lines();
         }
-        input::discard_typed_lines();
-        Flow::Interrupted
+        self.fatal(2)
     }
 }
 

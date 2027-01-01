@@ -1,5 +1,7 @@
 //! 組み込みコマンド。シェル自身の状態を変えるので、子プロセスにはできない。
 
+mod export;
+
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -8,8 +10,9 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 use crate::fd;
-use crate::message::describe;
+use crate::message::{self, describe};
 use crate::shell::Shell;
+use crate::variables::{ReadOnly, Variables};
 
 /// コマンドのあと、どうするか。
 pub enum Flow {
@@ -33,6 +36,9 @@ pub fn find(name: &OsStr) -> Option<Builtin> {
     let (run, special): (fn(&mut Shell, &[OsString]) -> Flow, _) = match name.as_bytes() {
         b"cd" => (cd, false),
         b"exit" => (exit, true),
+        b"export" => (export::export, true),
+        b"readonly" => (export::readonly, true),
+        b"unset" => (export::unset, true),
         _ => return None,
     };
     Some(Builtin { run, special })
@@ -52,14 +58,11 @@ pub fn is_unsupported(name: &OsStr) -> bool {
             | b"continue"
             | b"eval"
             | b"exec"
-            | b"export"
-            | b"readonly"
             | b"return"
             | b"set"
             | b"shift"
             | b"times"
             | b"trap"
-            | b"unset"
             // シェル自身の状態を読み書きする組み込み(XCU 1.7)。
             | b"alias"
             | b"bg"
@@ -78,13 +81,42 @@ pub fn is_unsupported(name: &OsStr) -> bool {
     )
 }
 
-/// 特殊組み込みの失敗。対話でなければ、シェルを終える(XCU 2.8.1)。
-pub fn special_failure(shell: &mut Shell, status: u8) -> Flow {
-    shell.last_status = status;
-    match shell.interactive {
-        true => Flow::Interrupted,
-        false => Flow::Exit(status),
+/// 特殊組み込みの結果。失敗なら、対話でないシェルは終わる(XCU 2.8.1)。
+fn finish(shell: &mut Shell, name: &str, result: Result<(), String>) -> Flow {
+    match result {
+        Ok(()) => {
+            shell.last_status = 0;
+            Flow::Continue
+        }
+        Err(message) => {
+            shell.error(format_args!("{name}: {message}"));
+            shell.fatal(2)
+        }
     }
+}
+
+/// 先頭のオプションを読み、その文字と、残りの引数を返す(XBD 12.2)。
+fn options<'a>(args: &'a [OsString], known: &[u8]) -> Result<(Vec<u8>, &'a [OsString]), String> {
+    let mut flags = Vec::new();
+    for (i, arg) in args.iter().enumerate() {
+        match arg.as_bytes() {
+            b"--" => return Ok((flags, &args[i + 1..])),
+            [b'-', letters @ ..] if !letters.is_empty() => {
+                if !letters.iter().all(|letter| known.contains(letter)) {
+                    return Err(format!("{}: unknown option", message::name(arg)));
+                }
+                flags.extend_from_slice(letters);
+            }
+            _ => return Ok((flags, &args[i..])),
+        }
+    }
+    Ok((flags, &[]))
+}
+
+/// 標準出力に書く。
+fn write(output: &[u8]) -> Result<(), String> {
+    fd::write_all(libc::STDOUT_FILENO, output)
+        .map_err(|err| format!("write error: {}", describe(&err)))
 }
 
 /// `exit [n]`。n を省くと、直前のコマンドの終了ステータスで終わる。
@@ -98,12 +130,12 @@ fn exit(shell: &mut Shell, args: &[OsString]) -> Flow {
                     "exit: {}: numeric argument required",
                     status.display()
                 ));
-                special_failure(shell, 2)
+                shell.fatal(2)
             }
         },
         _ => {
             shell.error("exit: too many arguments");
-            special_failure(shell, 2)
+            shell.fatal(2)
         }
     }
 }
@@ -152,22 +184,27 @@ fn change_dir(shell: &mut Shell, args: &[OsString]) -> Result<(), String> {
     env::set_current_dir(&new).map_err(fail)?;
 
     let variables = &mut shell.variables;
-    match old {
-        Ok(old) => variables.set("OLDPWD", old.into_os_string().into_vec()),
+    let old = match old {
+        Ok(old) => set_exported(variables, "OLDPWD", old.into_os_string().into_vec()),
         Err(_) => variables.unset("OLDPWD"),
     };
     let new = new.into_os_string().into_vec();
-    variables.set("PWD", new.clone());
-    variables.export("OLDPWD");
-    variables.export("PWD");
+    let pwd = set_exported(variables, "PWD", new.clone());
+    // 移動は済んでいるので、片方を変えられなくても、もう片方は変えておく。
+    old.and(pwd).map_err(|err| err.to_string())?;
 
     // 移動は済んでいても、出力できなければ失敗にする。dash と bash も同じ。
     if print {
         let mut line = new;
         line.push(b'\n');
-        fd::write_all(libc::STDOUT_FILENO, &line)
-            .map_err(|err| format!("write error: {}", describe(&err)))?;
+        write(&line)?;
     }
+    Ok(())
+}
+
+fn set_exported(variables: &mut Variables, name: &str, value: Vec<u8>) -> Result<(), ReadOnly> {
+    variables.set(name, value)?;
+    variables.export(name);
     Ok(())
 }
 

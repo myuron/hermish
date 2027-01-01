@@ -158,6 +158,18 @@ fn a_wrong_exit_does_not_end_the_session() {
     assert_eq!(shell.exit_code(), Some(2));
 }
 
+#[test]
+fn a_read_only_variable_does_not_end_the_session() {
+    let mut shell = Session::start();
+    shell.expect("$ ");
+    shell.send("readonly x; x=1; exit 7\n");
+    shell.expect("\nhermish: x: is read-only\r\n$ ");
+    shell.send("x=1 cat; exit 8\n");
+    shell.expect("\nhermish: x: is read-only\r\n$ ");
+    shell.send("exit\n");
+    assert_eq!(shell.exit_code(), Some(2));
+}
+
 /// 行番号は、スクリプトの場所を探すためのもの。
 #[test]
 fn errors_do_not_name_a_line() {

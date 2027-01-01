@@ -8,6 +8,7 @@ mod here_doc;
 mod input;
 mod message;
 mod process;
+mod quote;
 mod redirect;
 mod search;
 mod shell;

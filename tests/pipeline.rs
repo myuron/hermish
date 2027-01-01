@@ -131,6 +131,17 @@ fn a_long_error_does_not_fill_the_pipe() {
     }
 }
 
+/// 代入の誤りは、リダイレクトのあとに出る。とても長くても、読む相手がいる。
+#[test]
+fn a_long_assignment_error_reaches_the_next_command() {
+    let dir = temp_dir("pipeline_long_assignment_error");
+    let name = "a".repeat(100_000);
+    let script = format!("readonly {name}=1; {name}=2 true 2>&1 | wc -c; echo done");
+    let (stdout, stderr, _) = run_in(&dir, &script);
+    assert!(stdout.trim_start().starts_with("1000") && stdout.ends_with("\ndone\n"));
+    assert_eq!(stderr, "");
+}
+
 /// 前のコマンドが残した結果を、次の行で使える。
 #[test]
 fn waits_for_every_command() {
