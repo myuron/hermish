@@ -54,6 +54,8 @@ pub struct Command {
     pub kind: CommandKind,
     /// 書かれた順。関数定義では空で、本体のほうに付く。
     pub redirects: Vec<Redirect>,
+    /// 始まりの行。入力の最初の行が1。`span` と違って、入力を捨てたあとも使える。
+    pub line: usize,
     pub span: Span,
 }
 

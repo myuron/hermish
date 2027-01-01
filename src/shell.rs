@@ -3,24 +3,25 @@
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fmt::Display;
-use std::fs::File;
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, IsTerminal};
 
-use hermish::syntax::ast::List;
 use hermish::syntax::{ErrorKind, Parser, Source};
 
 use crate::builtins::{self, Flow};
-use crate::command;
 use crate::exec;
-use crate::input::{self, LineReader};
+use crate::input::{self, LineReader, Stdin};
+use crate::message::{self, describe};
 use crate::signals;
+use crate::support;
 
 pub struct Shell {
     /// 子プロセスに渡す環境変数。
     pub env: HashMap<OsString, OsString>,
     /// 直前のコマンドの終了ステータス。
     pub last_status: u8,
-    interactive: bool,
+    /// 実行中のコマンドが始まる行。
+    pub line: usize,
+    pub interactive: bool,
 }
 
 impl Shell {
@@ -28,6 +29,7 @@ impl Shell {
         let mut shell = Shell {
             env: std::env::vars_os().collect(),
             last_status: 0,
+            line: 1,
             // 対話かどうかは、POSIX の sh と同じく標準入力と標準エラーで決める。
             interactive: io::stdin().is_terminal() && io::stderr().is_terminal(),
         };
@@ -40,15 +42,10 @@ impl Shell {
 
     /// EOF か `exit` まで実行し、シェル自身の終了ステータスを返す。
     pub fn run(&mut self) -> u8 {
-        let mut input = match LineReader::stdin() {
-            Ok(reader) => StandardInput {
-                reader,
-                interactive: self.interactive,
-            },
-            Err(err) => {
-                eprintln!("hermish: cannot read standard input: {err}");
-                return 2;
-            }
+        signals::allow_waiting();
+        let mut input = StandardInput {
+            reader: LineReader { source: Stdin },
+            interactive: self.interactive,
         };
         if self.interactive {
             signals::install_interactive_handlers();
@@ -57,41 +54,45 @@ impl Shell {
         let mut parser = Parser::from_source(&mut input);
         loop {
             match parser.next_command() {
-                Ok(Some(list)) => match self.run_list(&list, parser.text()) {
-                    Ok(Flow::Continue) => {}
-                    Ok(Flow::Exit(status)) => return status,
-                    Err(message) => {
-                        if let Flow::Exit(status) = self.reject(message) {
-                            return status;
+                Ok(Some(list)) => {
+                    let flow = match support::check(&list, parser.text()) {
+                        Ok(()) => exec::list(self, &list),
+                        Err(err) => {
+                            self.line = err.line;
+                            self.reject(err)
                         }
-                        parser.discard_rest();
+                    };
+                    match flow {
+                        Flow::Continue => {}
+                        Flow::Interrupted => parser.discard_rest(),
+                        Flow::Exit(status) => return status,
                     }
-                },
+                }
                 Ok(None) => {
                     if self.interactive {
-                        eprintln!();
+                        message::write("\n");
                     }
                     return self.last_status;
                 }
                 Err(err) => match err.kind {
                     ErrorKind::Read(err) if err.kind() == io::ErrorKind::Interrupted => {
-                        eprintln!();
+                        message::write("\n");
                         self.last_status = 128 + libc::SIGINT as u8;
                     }
                     ErrorKind::Read(err) => {
-                        eprintln!("hermish: cannot read standard input: {err}");
+                        message::error(format_args!(
+                            "cannot read standard input: {}",
+                            describe(&err)
+                        ));
                         return 2;
                     }
                     _ => {
                         // 続きを待つプロンプトで Ctrl-D が押されると、行の途中で終わる。
                         if self.interactive && err.is_incomplete() {
-                            eprintln!();
+                            message::write("\n");
                         }
-                        let flow = match self.interactive {
-                            true => self.reject(&err),
-                            false => self.reject(format_args!("line {}: {err}", err.line)),
-                        };
-                        if let Flow::Exit(status) = flow {
+                        self.line = err.line;
+                        if let Flow::Exit(status) = self.reject(&err) {
                             return status;
                         }
                     }
@@ -100,23 +101,12 @@ impl Shell {
         }
     }
 
-    /// 実行する。まだ実行できないコマンドなら、何もせずに、その理由を返す。
-    fn run_list(&mut self, list: &List, text: &[u8]) -> Result<Flow, String> {
-        let Some(command) = command::from_list(list, text).map_err(|err| err.to_string())? else {
-            return Ok(Flow::Continue);
-        };
-        if let Some(builtin) = builtins::find(&command.name) {
-            return Ok(builtin(self, &command.args));
+    /// エラーを出す。対話でなければ、どこで起きたかがわかるように、行番号を付ける。
+    pub fn error(&self, text: impl Display) {
+        match self.interactive {
+            true => message::error(text),
+            false => message::error(format_args!("line {}: {text}", self.line)),
         }
-        if builtins::is_unsupported(&command.name) {
-            return Err(format!("{}: not supported yet", command.name.display()));
-        }
-
-        self.last_status = exec::run(self, &command);
-        if self.interactive && self.last_status == 128 + libc::SIGINT as u8 {
-            eprintln!();
-        }
-        Ok(Flow::Continue)
     }
 
     /// 正しく実行できないコマンドを断る。
@@ -125,19 +115,19 @@ impl Shell {
     /// すると危ないので、対話でなければ終わり、対話なら、貼り付けなどですでに届いている
     /// 行を捨てる。
     fn reject(&mut self, message: impl Display) -> Flow {
-        eprintln!("hermish: {message}");
+        self.error(message);
         self.last_status = 2;
         if !self.interactive {
             return Flow::Exit(2);
         }
         input::discard_typed_lines();
-        Flow::Continue
+        Flow::Interrupted
     }
 }
 
 /// パーサに標準入力の行を渡す。対話なら、読む前にプロンプトを出す。
 struct StandardInput {
-    reader: LineReader<File>,
+    reader: LineReader<Stdin>,
     interactive: bool,
 }
 
@@ -145,18 +135,11 @@ impl Source for StandardInput {
     fn read_line(&mut self, text: &mut Vec<u8>, continued: bool) -> io::Result<bool> {
         if self.interactive {
             signals::forget_interrupt();
-            prompt(if continued { b"> " } else { b"$ " });
+            message::write(if continued { "> " } else { "$ " });
             if !signals::wait_for_input()? {
                 return Err(io::ErrorKind::Interrupted.into());
             }
         }
         self.reader.read_line(text)
     }
-}
-
-fn prompt(text: &[u8]) {
-    let mut stderr = io::stderr();
-    // プロンプトを出せなくても、入力は読み続ける。
-    let _ = stderr.write_all(text);
-    let _ = stderr.flush();
 }

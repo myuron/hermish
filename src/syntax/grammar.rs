@@ -182,6 +182,7 @@ impl Parser<'_> {
     }
 
     fn compound_command(&mut self) -> Result<Command> {
+        let line = self.token_line()?;
         let open = self.take()?;
         let kind = match &open.token {
             Token::Operator(_) => {
@@ -218,6 +219,7 @@ impl Parser<'_> {
         Ok(Command {
             kind,
             redirects,
+            line,
             span,
         })
     }
@@ -352,6 +354,7 @@ impl Parser<'_> {
 
     /// 単純コマンドか、関数定義。
     fn simple_command(&mut self) -> Result<Command> {
+        let line = self.token_line()?;
         let mut command = SimpleCommand::default();
         let mut redirects = Vec::new();
         let mut span: Option<Span> = None;
@@ -383,18 +386,19 @@ impl Parser<'_> {
                 && matches!(self.token()?, Token::Operator(Operator::OpenParen))
                 && let Some(name) = command.words.pop()
             {
-                return self.function(name);
+                return self.function(name, line);
             }
         }
         Ok(Command {
             kind: CommandKind::Simple(command),
             redirects,
+            line,
             span: span.unwrap_or_default(),
         })
     }
 
     /// 名前のあとの `(` から、関数定義を読む。
-    fn function(&mut self, name: Word) -> Result<Command> {
+    fn function(&mut self, name: Word, line: usize) -> Result<Command> {
         let open = self.take()?;
         if !matches!(
             self.token()?,
@@ -426,6 +430,7 @@ impl Parser<'_> {
                 body: Arc::new(body),
             }),
             redirects: Vec::new(),
+            line,
         })
     }
 

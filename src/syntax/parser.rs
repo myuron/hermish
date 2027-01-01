@@ -36,8 +36,8 @@ pub struct Parser<'s> {
     source: Option<&'s mut dyn Source>,
     /// 入力の終わりに達した。
     ended: bool,
-    /// `text` の先頭の行番号。
-    first_line: usize,
+    /// 行番号を最後に調べた位置と、そこの行番号。次はここから数える。
+    line_mark: (usize, usize),
     pub(super) origin: Origin,
     /// 読み取ったが、まだ使っていないトークン。
     pub(super) token: Option<Lexed>,
@@ -62,7 +62,7 @@ impl<'s> Parser<'s> {
             pos: 0,
             source: None,
             ended: false,
-            first_line: 1,
+            line_mark: (0, 1),
             origin: Origin::default(),
             token: None,
             here_docs: Vec::new(),
@@ -103,7 +103,8 @@ impl<'s> Parser<'s> {
         self.depth = 0;
         // 読み終えた分を捨てる。残りを詰める手間がかさまないよう、半分を超えてから。
         if self.source.is_some() && self.pos >= self.text.len() - self.pos {
-            self.first_line += count_newlines(&self.text[..self.pos]);
+            let line = self.line_at(self.pos);
+            self.line_mark = (0, line);
             self.text.drain(..self.pos);
             self.pos = 0;
             self.not_arithmetic.clear();
@@ -115,7 +116,7 @@ impl<'s> Parser<'s> {
         };
         result.map_err(|mut err| {
             let start = self.text.len().min(err.span.start as usize);
-            err.line = self.first_line + count_newlines(&self.text[..start]);
+            err.line = self.line_at(start);
             self.discard_rest();
             err
         })
@@ -126,15 +127,19 @@ impl<'s> Parser<'s> {
         self.pos = self.text.len();
     }
 
-    /// 取り出した文字列を、内側のパーサで解析する。
+    /// 取り出した文字列を、内側のパーサで解析する。`start` は、その始まりの位置。
+    ///
+    /// 改行は取り除かずに渡すこと。行番号がずれてしまう。
     pub(super) fn parse_inner<T>(
         &mut self,
         text: Vec<u8>,
+        start: usize,
         origin: Origin,
         parse: impl FnOnce(&mut Parser) -> Result<T>,
     ) -> Result<T> {
         let mut known = mem::take(&mut self.inner_not_arithmetic);
         let mut inner = Parser {
+            line_mark: (0, self.line_at(start)),
             origin,
             depth: self.depth,
             not_arithmetic: known.remove(&text).unwrap_or_default(),
@@ -198,6 +203,19 @@ impl<'s> Parser<'s> {
         }
     }
 
+    /// `text` の中の位置の行番号。
+    ///
+    /// 毎回先頭から数えると、長い入力で遅くなるので、前に調べた位置から数える。
+    pub(super) fn line_at(&mut self, pos: usize) -> usize {
+        let (mark, line) = self.line_mark;
+        let line = match pos >= mark {
+            true => line + count_newlines(&self.text[mark..pos]),
+            false => line - count_newlines(&self.text[pos..mark]),
+        };
+        self.line_mark = (pos, line);
+        line
+    }
+
     /// 入れ子を1段深くする。
     pub(super) fn nested<T>(&mut self, parse: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         if self.depth >= MAX_DEPTH {
@@ -242,6 +260,13 @@ impl<'s> Parser<'s> {
             self.token = Some(self.lex()?);
         }
         Ok(&self.token.as_ref().expect("just filled").token)
+    }
+
+    /// 次のトークンが始まる行。
+    pub(super) fn token_line(&mut self) -> Result<usize> {
+        self.token()?;
+        let start = self.token.as_ref().expect("just filled").range.start;
+        Ok(self.line_at(start))
     }
 
     /// 次のトークンを使う。

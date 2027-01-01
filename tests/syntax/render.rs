@@ -3,8 +3,9 @@
 use hermish::syntax::Span;
 use hermish::syntax::ast::*;
 
-/// `;` や `&` で終わる形にそろえる。引用は `'...'`、展開は `${...}` か `$(...)`、
-/// チルダ展開は `<~...>` になる。
+/// `;` や `&` で終わる形にそろえる。引用は `‘...’`、`"..."` は `“...”`、展開は `${...}`
+/// か `$(...)`、チルダ展開は `<~...>` になる。引用の記号を変えるのは、ただの文字の `'` や
+/// `"` と見分けるため。
 pub fn render(list: &List) -> String {
     let items: Vec<String> = list.items.iter().map(item).collect();
     items.join(" ")
@@ -119,8 +120,8 @@ fn part(part: &WordPart) -> String {
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
     match &part.kind {
         PartKind::Literal(literal) => text(literal),
-        PartKind::Quoted(quoted) => format!("'{}'", text(quoted)),
-        PartKind::DoubleQuoted(inner) => format!("\"{}\"", parts(inner)),
+        PartKind::Quoted(quoted) => format!("‘{}’", text(quoted)),
+        PartKind::DoubleQuoted(inner) => format!("“{}”", parts(inner)),
         PartKind::Tilde(user) => format!("<~{}>", text(user)),
         PartKind::Parameter(expansion) => parameter(expansion),
         PartKind::Command(list) => format!("$({})", render(list)),
@@ -178,18 +179,29 @@ fn parameter(expansion: &ParameterExpansion) -> String {
 
 /// 木の中のすべての語と部品を、入れ子の中まで集める。
 pub fn words_with_spans(list: &List) -> Vec<(String, Span)> {
-    let mut found = Vec::new();
+    let mut found = Found::default();
     collect_list(list, &mut found);
-    found
+    found.words
 }
 
-type Found = Vec<(String, Span)>;
+/// 木の中のすべてのコマンドの、最初の語か種類と、行番号。
+pub fn commands_with_lines(list: &List) -> Vec<(String, usize)> {
+    let mut found = Found::default();
+    collect_list(list, &mut found);
+    found.commands
+}
+
+#[derive(Default)]
+struct Found {
+    words: Vec<(String, Span)>,
+    commands: Vec<(String, usize)>,
+}
 
 fn collect_list(list: &List, found: &mut Found) {
     for item in &list.items {
         let rest = item.and_or.rest.iter().map(|(_, pipeline)| pipeline);
         for pipeline in std::iter::once(&item.and_or.first).chain(rest) {
-            found.push(("".into(), pipeline.span));
+            found.words.push(("".into(), pipeline.span));
             for command in &pipeline.commands {
                 collect_command(command, found);
             }
@@ -198,11 +210,22 @@ fn collect_list(list: &List, found: &mut Found) {
 }
 
 fn collect_command(command: &Command, found: &mut Found) {
-    found.push(("".into(), command.span));
+    found.words.push(("".into(), command.span));
+    let name = match &command.kind {
+        CommandKind::Simple(simple) => simple.words.first().map(word).unwrap_or_default(),
+        CommandKind::Group(_) => "{".into(),
+        CommandKind::Subshell(_) => "(".into(),
+        CommandKind::For(_) => "for".into(),
+        CommandKind::Case(_) => "case".into(),
+        CommandKind::If(_) => "if".into(),
+        CommandKind::Loop(_) => "loop".into(),
+        CommandKind::Function(f) => f.name.clone(),
+    };
+    found.commands.push((name, command.line));
     match &command.kind {
         CommandKind::Simple(simple) => {
             for assignment in &simple.assignments {
-                found.push(("".into(), assignment.span));
+                found.words.push(("".into(), assignment.span));
                 collect_word(&assignment.value, found);
             }
             collect_words(&simple.words, found);
@@ -235,7 +258,7 @@ fn collect_command(command: &Command, found: &mut Found) {
         CommandKind::Function(f) => collect_command(&f.body, found),
     }
     for redirect in &command.redirects {
-        found.push(("".into(), redirect.span));
+        found.words.push(("".into(), redirect.span));
         match &redirect.target {
             RedirectTarget::File(_, word) => collect_word(word, found),
             RedirectTarget::HereDoc(here_doc) => collect_word(here_doc.body(), found),
@@ -250,13 +273,13 @@ fn collect_words(words: &[Word], found: &mut Found) {
 }
 
 fn collect_word(word: &Word, found: &mut Found) {
-    found.push((self::word(word), word.span));
+    found.words.push((self::word(word), word.span));
     collect_parts(&word.parts, found);
 }
 
 fn collect_parts(parts: &[WordPart], found: &mut Found) {
     for part in parts {
-        found.push(("".into(), part.span));
+        found.words.push(("".into(), part.span));
         match &part.kind {
             PartKind::DoubleQuoted(inner) | PartKind::Arithmetic(inner) => {
                 collect_parts(inner, found)

@@ -498,7 +498,7 @@ impl Parser<'_> {
             }
         }
 
-        self.parse_inner(text, origin, |inner| inner.program())
+        self.parse_inner(text, opened + 1, origin, |inner| inner.program())
     }
 
     /// `$'...'` の `'` から読み、エスケープを処理した文字列を返す(XCU 2.2.4)。

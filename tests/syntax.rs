@@ -152,6 +152,26 @@ fn continues_with_the_next_line_after_an_error() {
     assert_eq!(parser.next_command().unwrap(), None);
 }
 
+/// エラーになったコマンドの途中の状態が、次のコマンドに混ざらない。
+#[test]
+fn an_error_leaves_nothing_for_the_next_command() {
+    for (text, expected) in [
+        // 使っていないトークン `b`。
+        ("a (b)\nc\n", "c;"),
+        // 本文を待っているヒアドキュメント。
+        ("a <<E )\nb\nc\n", "b;\nc;"),
+        // `$((` が算術展開ではないとわかった位置。
+        ("a $((b) ) )\nc $((1))\n", "c $((1));"),
+    ] {
+        let mut lines = Lines::new(text);
+        let mut parser = Parser::from_source(&mut lines);
+        assert!(parser.next_command().is_err(), "{text:?}");
+        let lists = parse_all(parser).unwrap();
+        let lists: Vec<String> = lists.iter().map(render).collect();
+        assert_eq!(lists.join("\n"), expected, "{text:?}");
+    }
+}
+
 #[test]
 fn read_errors_are_passed_on() {
     struct Interrupted;
@@ -170,9 +190,13 @@ fn read_errors_are_passed_on() {
 fn lists_and_pipelines() {
     for (text, expected) in [
         ("a b; c & d", "a b; c & d;"),
+        // 番号になるのは、`<` か `>` の前だけ。
+        ("a 2&", "a 2 &"),
         ("a && b || c | d", "a && b || c | d;"),
         ("! a | b && ! c", "! a | b && ! c;"),
         ("a\n\nb # c", "a;\nb;"),
+        // コメントの行は、`\` で終わっても次の行につながらない。
+        ("a # b\\\nc", "a;\nc;"),
     ] {
         assert_eq!(tree(text), expected, "{text:?}");
     }
@@ -210,8 +234,8 @@ fn simple_commands() {
         ("2>a 3<&- b 4", "b 4 2>a 3<&-;"),
         ("a >|b >>c <>d <&e >&f", "a >|b >>c <>d <&e >&f;"),
         // 名前ではない語や、引用された語は、代入にならない。
-        ("1a=b a\\=b", "1a=b a'='b;"),
-        ("\\a=b", "'a'=b;"),
+        ("1a=b a\\=b", "1a=b a‘=’b;"),
+        ("\\a=b", "‘a’=b;"),
     ] {
         assert_eq!(tree(text), expected, "{text:?}");
     }
@@ -220,15 +244,15 @@ fn simple_commands() {
 #[test]
 fn quotes() {
     for (text, expected) in [
-        (r"a\b'c d'", "a'b''c d';"),
-        (r#"a "b\"\$\x'" """#, r#"a "b"$\x'" "";"#),
-        (r#"\" \' \} \; \&"#, r#"'"' ''' '}' ';' '&';"#),
+        (r"a\b'c d'", "a‘b’‘c d’;"),
+        (r#"a "b\"\$\x'" """#, r#"a “b"$\x'” “”;"#),
+        (r#"\" \' \} \; \&"#, r#"‘"’ ‘'’ ‘}’ ‘;’ ‘&’;"#),
         ("a\\\nb", "ab;"),
-        ("\"a\\\nb\"", "\"ab\";"),
-        (r"$'a\tb\x41\101\e\\\'\cA'", "'a\tbAA\u{1b}\\'\u{1}';"),
+        ("\"a\\\nb\"", "“ab”;"),
+        (r"$'a\tb\x41\101\e\\\'\cA'", "‘a\tbAA\u{1b}\\'\u{1}’;"),
         // 規格が決めていない組み合わせは `\` を残し、ヌル文字から後ろは捨てる。
-        (r"$'\q' $'a\0b'c", r"'\q' 'a'c;"),
-        ("\\あい", "'あ'い;"),
+        (r"$'\q' $'a\0b'c", r"‘\q’ ‘a’c;"),
+        ("\\あい", "‘あ’い;"),
         ("a\\", "a\\;"),
     ] {
         assert_eq!(tree(text), expected, "{text:?}");
@@ -241,7 +265,7 @@ fn parameter_expansion() {
         ("$a_1-$1a$10", "${a_1}-${1}a${1}0;"),
         ("${010}${99999999999}", "${10}${4294967295};"),
         ("$@$*$#$?$-$$$!$0", "${@}${*}${#}${?}${-}${$}${!}${0};"),
-        ("$ $% \"$\"", "$ $% \"$\";"),
+        ("$ $% \"$\"", "$ $% “$”;"),
         ("${#}${#a}${##}${#-}", "${#}${len a}${len #}${len -};"),
         ("${#-a}${##a}${#%%}", "${#-a}${##a}${#%%};"),
         ("${a:-b c}", "${a:-b c};"),
@@ -249,11 +273,11 @@ fn parameter_expansion() {
             "${a#*/}${a##*/}${a%/*}${a%%/*}",
             "${a#*/}${a##*/}${a%/*}${a%%/*};",
         ),
-        ("${a-'}'}", "${a-'}'};"),
+        ("${a-'}'}", "${a-‘}’};"),
         // 引用符の中では、`'` は値の側ではただの文字で、パターンの側では引用符。
-        ("\"${a-'b}\"", "\"${a-'b}\";"),
-        ("\"${a%'}'}\"", "\"${a%'}'}\";"),
-        ("\"${a-\\}}\"", "\"${a-}}\";"),
+        ("\"${a-'b}\"", "“${a-'b}”;"),
+        ("\"${a%'}'}\"", "“${a%‘}’}”;"),
+        ("\"${a-\\}}\"", "“${a-}}”;"),
         ("${a\\\nb-c}", "${ab-c};"),
         ("${a!} ${} ${a:b}", "${bad} ${bad} ${bad};"),
     ] {
@@ -265,15 +289,13 @@ fn parameter_expansion() {
 fn command_substitution_and_arithmetic_expansion() {
     for (text, expected) in [
         ("$(a; b)$()", "$(a; b;)$();"),
-        ("\"$(a \"b\")\"", "\"$(a \"b\";)\";"),
+        ("\"$(a \"b\")\"", "“$(a “b”;)”;"),
         ("$(a # )\n)", "$(a;);"),
         ("$(case a in b) c;; esac)", "$(case a {b){c;}};);"),
         ("`a \\`b\\` \\$c`", "$(a $(b;) ${c};);"),
         // `\"` が `"` になるのは、外側に引用符があるときだけ。
-        (
-            "\"`a \\\"b\\\"`\" `a \\\"b`",
-            "\"$(a \"b\";)\" $(a '\"'b;);",
-        ),
+        ("\"`a \\\"b\\\"`\" `a \\\"b`", "“$(a “b”;)” $(a ‘\"’b;);"),
+        ("\"${a-`b \\\"c\\\"`}\"", "“${a-$(b “c”;)}”;"),
         ("$((1 + (2) * $a))", "$((1 + (2) * ${a}));"),
         ("$((a) | b)", "$((a;) | b;);"),
         ("$((a); (b))", "$((a;); (b;););"),
@@ -290,17 +312,18 @@ fn falling_back_from_arithmetic_expansion_loses_nothing() {
     for (text, expected) in [
         (
             "a <<E $((: '$(;)' ) )\nb\nE\n",
-            "a $((: '$(;)';);) <<{b\n};",
+            "a $((: ‘$(;)’;);) <<{b\n};",
         ),
         (
             "a <<A $((: '$(;)' ) ) <<B\n1\nA\n2\nB\n",
-            "a $((: '$(;)';);) <<{1\n} <<{2\n};",
+            "a $((: ‘$(;)’;);) <<{1\n} <<{2\n};",
         ),
         ("a <<E $((1))\nb\nE\n", "a $((1)) <<{b\n};"),
-        ("a $((b '$([[ x ]])' ) )", "a $((b '$([[ x ]])';););"),
+        ("a $((b '$([[ x ]])' ) )", "a $((b ‘$([[ x ]])’;););"),
+        ("a $((b '$(c (d)' ) )", "a $((b ‘$(c (d)’;););"),
         (
             "a $((: '((' ) )\nb\ncase a in c) d;; esac\ne\n",
-            "a $((: '((';););\nb;\ncase a {c){d;}};\ne;",
+            "a $((: ‘((’;););\nb;\ncase a {c){d;}};\ne;",
         ),
     ] {
         assert_eq!(tree(text), expected, "{text:?}");
@@ -327,11 +350,11 @@ fn tilde_expansion() {
     for (text, expected) in [
         ("~ ~a ~/b ~a/~", "<~> <~a> <~>/b <~a>/~;"),
         // 引用や展開を含む名前は、展開しない。
-        ("~'a' ~$a \\~ a~ \"~\"", "~'a' ~${a} '~' a~ \"~\";"),
+        ("~'a' ~$a \\~ a~ \"~\"", "~‘a’ ~${a} ‘~’ a~ “~”;"),
         ("a=~:~b/c:d~:~", "a=(<~>:<~b>/c:d~:<~>);"),
         ("a=~$b:~", "a=(~${b}:<~>);"),
         ("a b=~ >~/c", "a b=~ ><~>/c;"),
-        ("${a-~/b} \"${a-~}\"", "${a-<~>/b} \"${a-~}\";"),
+        ("${a-~/b} \"${a-~}\"", "${a-<~>/b} “${a-~}”;"),
     ] {
         assert_eq!(tree(text), expected, "{text:?}");
     }
@@ -351,6 +374,7 @@ fn here_documents() {
         // 区切りの前の行が `\` で終わると、つながって区切りではなくなる。
         ("a <<E\nb\\\nE\nE", "a <<{bE\n};"),
         ("a <<EF\nb\nE\\\nF\n", "a <<{b\n};"),
+        ("a <<E\nb\\\\\nE\nc", "a <<{b\\\n};\nc;"),
         // `<<-` で除くのは、つないだあとの行の先頭のタブだけ。
         ("a <<-E\n\tb\\\n\tc\n\tE\n", "a <<{b\tc\n};"),
         ("a <<$x\nb\n$x\n", "a <<{b\n};"),
@@ -410,6 +434,26 @@ fn positions_inside_a_here_document_skip_the_removed_tabs() {
     };
     let Span { start, end } = here_doc.body().span;
     assert_eq!(&text[start as usize..end as usize], "\tb\n\t\t$(c d)\n");
+}
+
+/// 行番号は構文木が持つので、次のコマンドを読んだあとも変わらない。
+#[test]
+fn commands_remember_their_line() {
+    let text = include_str!("syntax/lines.sh");
+    let mut lines = Lines::new(text);
+    for parser in [Parser::new(text), Parser::from_source(&mut lines)] {
+        let lists = parse_all(parser).unwrap();
+        let commands: Vec<_> = lists.iter().flat_map(render::commands_with_lines).collect();
+        for (name, line) in &commands {
+            if let Some(expected) = name.strip_prefix('l') {
+                assert_eq!(expected, line.to_string(), "{commands:?}");
+            }
+        }
+        for command in [("f", 11), ("if", 13), ("(", 16), ("l25", 25)] {
+            let command = (command.0.to_owned(), command.1);
+            assert!(commands.contains(&command), "{command:?}: {commands:?}");
+        }
+    }
 }
 
 #[test]
