@@ -99,6 +99,16 @@ fn errors_name_the_line() {
     );
 }
 
+/// 名前として正しくない変数は使えないが、コマンドには渡す。
+#[test]
+fn commands_get_every_inherited_variable() {
+    let mut command = hermish();
+    command.env_clear().current_dir("/");
+    command.env("b", "1=2").env("a", "").env("x-y", "z");
+    let output = run(&mut command, "/usr/bin/env\n");
+    assert_eq!(stdout(&output), "PWD=/\na=\nb=1=2\nx-y=z\n");
+}
+
 /// いつも書き込みに失敗する `/dev/full` は、Linux にしかない。
 #[cfg(target_os = "linux")]
 #[test]
@@ -242,19 +252,19 @@ fn unsupported_constructs_run_none_of_their_lines() {
         "function f {\nrm keep\n}\n",
         "{\nrm keep\n}\n",
         "sleep 0 &\nrm keep\n",
-        "HOME=/\nrm keep\n",
+        "HOME=$(x)\nrm keep\n",
         "set -e\nfalse\nrm keep\n",
         "return\nrm keep\n",
         "umask 077\nrm keep\n",
         "alias a=b\nrm keep\n",
         "rm keep; if false; then a; fi\n",
-        "rm keep; echo $x\n",
+        "rm keep; echo $(x)\n",
         "rm keep && rm keep &\n",
         "rm keep || set -e\n",
-        "rm keep | cat $x\n",
+        "rm keep | cat $(x)\n",
         "rm keep | read x\n",
         "f() {\nrm keep\n}\n",
-        "cat <<E\n$a\nE\nrm keep\n",
+        "cat <<E\n$(a)\nE\nrm keep\n",
         "echo $(rm keep)\nrm keep\n",
     ] {
         fs::write(dir.join("keep"), "").unwrap();
@@ -371,7 +381,7 @@ fn cd_moves_the_shell_and_its_children() {
     fs::create_dir(dir.join("sub")).unwrap();
     let output = run(
         hermish().current_dir(&dir).env("HOME", &dir),
-        "cd sub\n/bin/pwd\nprintenv PWD\nprintenv OLDPWD\ncd -\ncd sub/../sub/.\nprintenv PWD\ncd\nprintenv PWD\n",
+        "cd -- sub\n/bin/pwd\nprintenv PWD\nprintenv OLDPWD\ncd -\ncd sub/../sub/.\nprintenv PWD\ncd\nprintenv PWD\n",
     );
     let home = dir.display();
     assert_eq!(stderr(&output), "");
@@ -379,6 +389,21 @@ fn cd_moves_the_shell_and_its_children() {
         stdout(&output),
         format!("{home}/sub\n{home}/sub\n{home}\n{home}\n{home}/sub\n{home}\n")
     );
+}
+
+/// CDPATH はまだ使えない。無視すると、別の場所に入ってしまう。
+#[test]
+fn cd_refuses_names_that_cdpath_would_search() {
+    let dir = temp_dir("cd_cdpath");
+    fs::create_dir(dir.join("sub")).unwrap();
+    let script =
+        "CDPATH=/usr\ncd sub\ncd ./sub && cd .. && cd \"$PWD\" && CDPATH= cd sub && echo ok\n";
+    let output = run(hermish().current_dir(&dir), script);
+    assert_eq!(
+        stderr(&output),
+        "hermish: line 2: cd: CDPATH is not supported yet\n"
+    );
+    assert_eq!(stdout(&output), "ok\n");
 }
 
 #[test]
@@ -430,6 +455,20 @@ fn cd_leaves_a_directory_that_has_been_removed() {
             "{command}"
         );
     }
+}
+
+/// 前の場所がわからなければ、古い OLDPWD を残さない。
+#[test]
+fn cd_forgets_the_old_directory_when_it_is_unknown() {
+    let dir = temp_dir("cd_unknown");
+    fs::create_dir(dir.join("gone")).unwrap();
+    let output = run(
+        hermish()
+            .current_dir(dir.join("gone"))
+            .env("OLDPWD", "/old"),
+        "rmdir \"$PWD\"; unset PWD; cd /; printenv OLDPWD || echo unset",
+    );
+    assert_eq!(stdout(&output), "unset\n");
 }
 
 /// ビルド用のディレクトリを作り直したときなど、同じ名前の別物になった場合。

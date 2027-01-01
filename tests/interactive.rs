@@ -140,8 +140,8 @@ fn prompts_and_exits_on_ctrl_d() {
 fn unsupported_syntax_does_not_end_the_session() {
     let mut shell = Session::start();
     shell.expect("$ ");
-    shell.send("echo $HOME\n");
-    shell.expect("not supported yet: `$HOME`\r\n$ ");
+    shell.send("echo $(a)\n");
+    shell.expect("not supported yet: `$(a)`\r\n$ ");
     shell.send("exit 3\n");
     assert_eq!(shell.exit_code(), Some(3));
 }
@@ -154,6 +154,18 @@ fn a_wrong_exit_does_not_end_the_session() {
     shell.expect("too many arguments\r\n$ ");
     shell.send("exit abc\n");
     shell.expect("numeric argument required\r\n$ ");
+    shell.send("exit\n");
+    assert_eq!(shell.exit_code(), Some(2));
+}
+
+#[test]
+fn a_read_only_variable_does_not_end_the_session() {
+    let mut shell = Session::start();
+    shell.expect("$ ");
+    shell.send("readonly x; x=1; exit 7\n");
+    shell.expect("\nhermish: x: is read-only\r\n$ ");
+    shell.send("x=1 cat; exit 8\n");
+    shell.expect("\nhermish: x: is read-only\r\n$ ");
     shell.send("exit\n");
     assert_eq!(shell.exit_code(), Some(2));
 }

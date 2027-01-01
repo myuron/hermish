@@ -200,6 +200,23 @@ impl Word {
             _ => None,
         }
     }
+
+    /// 展開を含まなければ、引用符を外した文字列。
+    pub fn without_quotes(&self) -> Option<Vec<u8>> {
+        fn append(parts: &[WordPart], text: &mut Vec<u8>) -> Option<()> {
+            for part in parts {
+                match &part.kind {
+                    PartKind::Literal(part) | PartKind::Quoted(part) => text.extend(part),
+                    PartKind::DoubleQuoted(inner) => append(inner, text)?,
+                    _ => return None,
+                }
+            }
+            Some(())
+        }
+        let mut text = Vec::new();
+        append(&self.parts, &mut text)?;
+        Some(text)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -228,8 +245,8 @@ pub enum PartKind {
     /// `${x!}` のように、規格にない形の `${...}`。
     ///
     /// 実行されない枝に書いてあるだけなら問題ないので、構文エラーではなく、展開する
-    /// ときのエラーにする。
-    BadSubstitution,
+    /// ときのエラーにする。中身は、エラーに出すための、元の文字列。
+    BadSubstitution(Vec<u8>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

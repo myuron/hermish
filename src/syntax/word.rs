@@ -391,7 +391,8 @@ impl Parser<'_> {
 
     fn bad_substitution(&mut self, context: Context, opened: usize) -> Result<PartKind> {
         self.parts(context, opened)?;
-        Ok(PartKind::BadSubstitution)
+        let source = self.text[opened..self.pos].to_vec();
+        Ok(PartKind::BadSubstitution(source))
     }
 
     /// `$(` のあとを読む。

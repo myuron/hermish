@@ -279,7 +279,7 @@ fn parameter_expansion() {
         ("\"${a%'}'}\"", "“${a%‘}’}”;"),
         ("\"${a-\\}}\"", "“${a-}}”;"),
         ("${a\\\nb-c}", "${ab-c};"),
-        ("${a!} ${} ${a:b}", "${bad} ${bad} ${bad};"),
+        ("${a!} ${} ${a:b}", "<bad ${a!}> <bad ${}> <bad ${a:b}>;"),
     ] {
         assert_eq!(tree(text), expected, "{text:?}");
     }

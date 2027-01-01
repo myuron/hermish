@@ -3,15 +3,19 @@
 //! 一部だけを実行したり、間違った意味で実行したりしないように、実行を始める前に全体を
 //! 調べる。
 
+use std::ffi::OsStr;
 use std::fmt;
 use std::os::unix::ffi::OsStrExt;
 
 use hermish::syntax::Span;
 use hermish::syntax::ast::{
-    Command, CommandKind, List, PartKind, Redirect, RedirectOp, RedirectTarget, Word, WordPart,
+    Command, CommandKind, List, ParameterOp, PartKind, Redirect, RedirectOp, RedirectTarget, Word,
+    WordPart,
 };
 
-use crate::{builtins, expand};
+use crate::builtins;
+use crate::message;
+use crate::pattern::Finder;
 
 /// まだ実行できない構文か、組み込みコマンド。
 #[derive(Debug, PartialEq, Eq)]
@@ -67,9 +71,8 @@ impl Checker<'_> {
                 return Err(self.compound(if l.until { "until" } else { "while" }));
             }
         };
-        if let Some(assignment) = simple.assignments.first() {
-            let name = format!("{}=", assignment.name);
-            return Err(self.feature("assignments are", &name));
+        for assignment in &simple.assignments {
+            self.parts(&assignment.value.parts)?;
         }
         for word in &simple.words {
             if has_pattern(word) {
@@ -80,10 +83,19 @@ impl Checker<'_> {
         for redirect in &command.redirects {
             self.redirect(redirect)?;
         }
-        if let Some(name) = simple.words.first().map(expand::word)
-            && builtins::is_unsupported(&name)
-        {
-            return Err(self.error(format!("{}: not supported yet", name.display())));
+        let mut words = simple.words.iter().map(Word::without_quotes);
+        if let Some(Some(name)) = words.next() {
+            let name = OsStr::from_bytes(&name);
+            if builtins::is_unsupported(name) {
+                return Err(self.error(format!("{}: not supported yet", name.display())));
+            }
+            if name == "set"
+                && let Some(Some(option)) = words.next()
+                && let option = OsStr::from_bytes(&option)
+                && builtins::set::is_option(option)
+            {
+                return Err(self.feature("options of `set` are", &message::name(option)));
+            }
         }
         Ok(())
     }
@@ -98,10 +110,13 @@ impl Checker<'_> {
         };
         self.parts(&word.parts)?;
         if matches!(op, RedirectOp::DuplicateInput | RedirectOp::DuplicateOutput) {
-            let word = expand::word(word);
-            let digits = !word.is_empty() && word.as_bytes().iter().all(u8::is_ascii_digit);
+            // 展開を含む語は、展開したあとで調べる。
+            let Some(word) = word.without_quotes() else {
+                return Ok(());
+            };
+            let digits = !word.is_empty() && word.iter().all(u8::is_ascii_digit);
             // ほかの語の意味は、規格では決まっていない。
-            if !digits && word != "-" {
+            if !digits && word != b"-" {
                 return Err(self.feature("`<&` or `>&` with a file name is", &source()));
             }
         }
@@ -112,14 +127,14 @@ impl Checker<'_> {
         for part in parts {
             match &part.kind {
                 PartKind::Literal(_) | PartKind::Quoted(_) => {}
+                // 使わない枝にあるだけなら問題ないので、展開するときのエラーにする。
+                PartKind::BadSubstitution(_) => {}
+                PartKind::Parameter(expansion) if expansion.op == ParameterOp::Value => {}
                 PartKind::DoubleQuoted(inner) => self.parts(inner)?,
                 PartKind::Tilde(_) => {
                     return Err(self.feature("tilde expansion is", &self.source(part.span)));
                 }
-                PartKind::Parameter(_)
-                | PartKind::Command(_)
-                | PartKind::Arithmetic(_)
-                | PartKind::BadSubstitution => {
+                PartKind::Parameter(_) | PartKind::Command(_) | PartKind::Arithmetic(_) => {
                     return Err(self.feature("expansion is", &self.source(part.span)));
                 }
             }
@@ -151,23 +166,15 @@ impl Checker<'_> {
     }
 }
 
-/// 引用符の外に、パス名展開の記号があるか。`[` は、後ろに `]` があるときだけ。
+/// 引用符の外に、パス名展開の記号があるか。展開した値は、展開するときに調べる。
 fn has_pattern(word: &Word) -> bool {
-    let mut in_bracket = false;
+    let mut finder = Finder::default();
     for part in &word.parts {
-        let PartKind::Literal(literal) = &part.kind else {
-            continue;
-        };
-        for byte in literal {
-            match byte {
-                b'*' | b'?' => return true,
-                b'[' => in_bracket = true,
-                b']' if in_bracket => return true,
-                _ => {}
-            }
+        if let PartKind::Literal(literal) = &part.kind {
+            finder.add(literal);
         }
     }
-    false
+    finder.found()
 }
 
 #[cfg(test)]
@@ -183,35 +190,39 @@ mod tests {
     #[test]
     fn rejects_what_cannot_run_yet() {
         for (line, message) in [
-            ("echo a$HOME", "expansion is not supported yet: `$HOME`"),
+            ("echo a$(a)", "expansion is not supported yet: `$(a)`"),
             (
                 "echo \"`date`\"",
                 "expansion is not supported yet: ``date``",
             ),
             ("echo $((1))", "expansion is not supported yet: `$((1))`"),
-            ("echo ${x!}", "expansion is not supported yet: `${x!}`"),
-            ("rm a > $b", "expansion is not supported yet: `$b`"),
+            ("echo ${x#a}", "expansion is not supported yet: `${x#a}`"),
+            ("rm a > $(b)", "expansion is not supported yet: `$(b)`"),
             (
                 "rm a 2>& b",
                 "`<&` or `>&` with a file name is not supported yet: `2>& b`",
             ),
-            ("cat <<E\na $b\nE", "expansion is not supported yet: `$b`"),
-            ("a | b <$c | d", "expansion is not supported yet: `$c`"),
+            (
+                "cat <<E\na $(b)\nE",
+                "expansion is not supported yet: `$(b)`",
+            ),
+            ("a | b <$(c) | d", "expansion is not supported yet: `$(c)`"),
             ("a | read b", "read: not supported yet"),
             ("sleep 1 &", "asynchronous lists are not supported yet: `&`"),
             (
                 "a; b && c &",
                 "asynchronous lists are not supported yet: `&`",
             ),
-            ("a; $b", "expansion is not supported yet: `$b`"),
-            ("a && b || ! $c", "expansion is not supported yet: `$c`"),
+            ("a; $(b)", "expansion is not supported yet: `$(b)`"),
+            ("a && b || ! $(c)", "expansion is not supported yet: `$(c)`"),
             ("(true)", "compound commands are not supported yet: `(`"),
             (
                 "until a; do b; done",
                 "compound commands are not supported yet: `until`",
             ),
             ("f() { a; }", "functions are not supported yet: `f`"),
-            ("HOME=/ cd", "assignments are not supported yet: `HOME=`"),
+            ("a=b$(c)", "expansion is not supported yet: `$(c)`"),
+            ("a=b:~/c d", "tilde expansion is not supported yet: `~`"),
             ("rm *.o", "pathname expansion is not supported yet: `*.o`"),
             ("ls 'a'?", "pathname expansion is not supported yet: `'a'?`"),
             (
@@ -219,7 +230,9 @@ mod tests {
                 "pathname expansion is not supported yet: `[a'b']`",
             ),
             ("ls ~/a", "tilde expansion is not supported yet: `~`"),
-            ("'s'et -e", "set: not supported yet"),
+            ("'e'val a", "eval: not supported yet"),
+            ("s'et' -e", "options of `set` are not supported yet: `-e`"),
+            ("set + a", "options of `set` are not supported yet: `+`"),
         ] {
             assert_eq!(check(line), Err(message.into()), "{line}");
         }
@@ -234,7 +247,11 @@ mod tests {
             "a; ! b && c || d | e",
             "[ -d / ]",
             "ls '*' ][",
-            "cat <<E\na\\$b *\nE",
+            "a=* b='$c' d$e",
+            "echo ${x!}",
+            "set -- -e $1",
+            "$a >$b 2>&$c",
+            "cat <<E\na\\$(b) $b *\nE",
             "cat <<'E'\n$a\nE",
             ">a b <* 2>&1 3<&'-'",
         ] {

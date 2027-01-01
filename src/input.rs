@@ -50,7 +50,10 @@ impl<R: Read> LineReader<R> {
             if self.source.read(&mut byte)? == 0 {
                 return Ok(line.len() > start);
             }
-            line.push(byte[0]);
+            // ヌル文字は、引数にも変数にもできない。dash や bash と同じく捨てる。
+            if byte[0] != 0 {
+                line.push(byte[0]);
+            }
             if byte[0] == b'\n' {
                 return Ok(true);
             }
@@ -107,6 +110,17 @@ mod tests {
         assert_eq!(read(), (true, "> \n".into()));
         assert_eq!(read(), (true, "> two".into()));
         assert_eq!(read(), (false, "> ".into()));
+    }
+
+    #[test]
+    fn drops_null_bytes() {
+        let mut reader = LineReader {
+            source: &b"a\0b\n\0"[..],
+        };
+        let mut line = Vec::new();
+        assert!(reader.read_line(&mut line).unwrap());
+        assert_eq!(line, b"ab\n");
+        assert!(!reader.read_line(&mut line).unwrap());
     }
 
     #[test]

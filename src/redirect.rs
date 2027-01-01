@@ -32,20 +32,27 @@ enum Source {
     /// 同じファイルを指させる番号。
     Descriptor(RawFd),
     Closed,
+    /// 番号でも `-` でもなかった、`<&` と `>&` のあとの語。
+    Invalid(OsString),
     HereDoc(Vec<u8>),
 }
 
 /// 書かれた順に、語を展開する。
-pub fn expand(redirects: &[Redirect]) -> Vec<Action> {
-    redirects.iter().map(Action::new).collect()
+pub fn expand(shell: &Shell, redirects: &[Redirect]) -> Result<Vec<Action>, expand::Error> {
+    let actions = redirects.iter();
+    actions
+        .map(|redirect| Action::new(shell, redirect))
+        .collect()
 }
 
 impl Action {
-    fn new(redirect: &Redirect) -> Self {
+    fn new(shell: &Shell, redirect: &Redirect) -> Result<Self, expand::Error> {
         let (default, source) = match &redirect.target {
-            RedirectTarget::HereDoc(here_doc) => (0, Source::HereDoc(expand::here_doc(here_doc))),
+            RedirectTarget::HereDoc(here_doc) => {
+                (0, Source::HereDoc(expand::here_doc(shell, here_doc)?))
+            }
             RedirectTarget::File(op, word) => {
-                let word = expand::word(word);
+                let word = expand::word(shell, word)?;
                 match op {
                     RedirectOp::Read => (0, Source::File(word, libc::O_RDONLY)),
                     RedirectOp::ReadWrite => (0, Source::File(word, libc::O_RDWR | libc::O_CREAT)),
@@ -59,10 +66,10 @@ impl Action {
                 }
             }
         };
-        Action {
+        Ok(Action {
             to: redirect.fd.map_or(default, number),
             source,
-        }
+        })
     }
 }
 
@@ -127,6 +134,10 @@ impl Redirected {
                 self.place(to, &message::name(path), || fd::open(path, *flags))
             }
             Source::Descriptor(from) => self.duplicate(*from, to),
+            Source::Invalid(word) => Err(Failure {
+                target: message::name(word),
+                error: io::Error::new(io::ErrorKind::InvalidInput, "not a file descriptor"),
+            }),
             Source::Closed => self.save(to).map(|()| fd::close(to)),
             Source::HereDoc(body) => {
                 self.place(to, "here-document", || here_doc::open(shell, body))
@@ -229,9 +240,16 @@ fn number(fd: u32) -> RawFd {
 fn descriptor(word: &OsStr) -> Source {
     match word.to_str() {
         Some("-") => Source::Closed,
-        // `support::check` が数字だけだと確かめたので、失敗するのは大きすぎるとき。
-        word => Source::Descriptor(word.and_then(|n| n.parse().ok()).unwrap_or(RawFd::MAX)),
+        Some(number) if is_number(number) => {
+            // 失敗するのは、大きすぎるときだけ。
+            Source::Descriptor(number.parse().unwrap_or(RawFd::MAX))
+        }
+        _ => Source::Invalid(word.to_owned()),
     }
+}
+
+fn is_number(word: &str) -> bool {
+    !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 #[cfg(test)]
@@ -242,7 +260,9 @@ mod tests {
 
     fn apply(redirected: &mut Redirected, to: RawFd, source: Source) -> bool {
         let action = Action { to, source };
-        redirected.apply(&Shell::new(), &[action]).is_ok()
+        redirected
+            .apply(&Shell::new("test".into()), &[action])
+            .is_ok()
     }
 
     fn null() -> Source {

@@ -1,5 +1,8 @@
 //! 組み込みコマンド。シェル自身の状態を変えるので、子プロセスにはできない。
 
+mod export;
+pub mod set;
+
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -8,8 +11,9 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 use crate::fd;
-use crate::message::describe;
+use crate::message::{self, describe};
 use crate::shell::Shell;
+use crate::variables::{ReadOnly, Variables};
 
 /// コマンドのあと、どうするか。
 pub enum Flow {
@@ -33,6 +37,12 @@ pub fn find(name: &OsStr) -> Option<Builtin> {
     let (run, special): (fn(&mut Shell, &[OsString]) -> Flow, _) = match name.as_bytes() {
         b"cd" => (cd, false),
         b"exit" => (exit, true),
+        b"export" => (export::export, true),
+        b":" => (colon, true),
+        b"readonly" => (export::readonly, true),
+        b"set" => (set::set, true),
+        b"shift" => (set::shift, true),
+        b"unset" => (export::unset, true),
         _ => return None,
     };
     Some(Builtin { run, special })
@@ -40,26 +50,21 @@ pub fn find(name: &OsStr) -> Option<Builtin> {
 
 /// POSIX にあるが、まだ実装していない組み込みか。
 ///
-/// `set -e` や `umask 077` を「見つからないコマンド」として流すと、効かないまま続きを
+/// `eval` や `umask 077` を「見つからないコマンド」として流すと、効かないまま続きを
 /// 実行してしまうので、未対応の構文と同じように扱う。`kill` のように、外部コマンドで
 /// 足りるものは含めない。
 pub fn is_unsupported(name: &OsStr) -> bool {
     matches!(
         name.as_bytes(),
         // 特殊組み込み(XCU 2.15)。
-        b"." | b":"
+        b"."
             | b"break"
             | b"continue"
             | b"eval"
             | b"exec"
-            | b"export"
-            | b"readonly"
             | b"return"
-            | b"set"
-            | b"shift"
             | b"times"
             | b"trap"
-            | b"unset"
             // シェル自身の状態を読み書きする組み込み(XCU 1.7)。
             | b"alias"
             | b"bg"
@@ -78,13 +83,48 @@ pub fn is_unsupported(name: &OsStr) -> bool {
     )
 }
 
-/// 特殊組み込みの失敗。対話でなければ、シェルを終える(XCU 2.8.1)。
-pub fn special_failure(shell: &mut Shell, status: u8) -> Flow {
-    shell.last_status = status;
-    match shell.interactive {
-        true => Flow::Interrupted,
-        false => Flow::Exit(status),
+/// 特殊組み込みの結果。失敗なら、対話でないシェルは終わる(XCU 2.8.1)。
+fn finish(shell: &mut Shell, name: &str, result: Result<(), String>) -> Flow {
+    match result {
+        Ok(()) => {
+            shell.last_status = 0;
+            Flow::Continue
+        }
+        Err(message) => {
+            shell.error(format_args!("{name}: {message}"));
+            shell.fatal(2)
+        }
     }
+}
+
+/// 先頭のオプションを読み、その文字と、残りの引数を返す(XBD 12.2)。
+fn options<'a>(args: &'a [OsString], known: &[u8]) -> Result<(Vec<u8>, &'a [OsString]), String> {
+    let mut flags = Vec::new();
+    for (i, arg) in args.iter().enumerate() {
+        match arg.as_bytes() {
+            b"--" => return Ok((flags, &args[i + 1..])),
+            [b'-', letters @ ..] if !letters.is_empty() => {
+                if !letters.iter().all(|letter| known.contains(letter)) {
+                    return Err(format!("{}: unknown option", message::name(arg)));
+                }
+                flags.extend_from_slice(letters);
+            }
+            _ => return Ok((flags, &args[i..])),
+        }
+    }
+    Ok((flags, &[]))
+}
+
+/// 標準出力に書く。
+fn write(output: &[u8]) -> Result<(), String> {
+    fd::write_all(libc::STDOUT_FILENO, output)
+        .map_err(|err| format!("write error: {}", describe(&err)))
+}
+
+/// 何もしない。引数の展開や、リダイレクト、代入のために使う。
+fn colon(shell: &mut Shell, _: &[OsString]) -> Flow {
+    shell.last_status = 0;
+    Flow::Continue
 }
 
 /// `exit [n]`。n を省くと、直前のコマンドの終了ステータスで終わる。
@@ -98,17 +138,17 @@ fn exit(shell: &mut Shell, args: &[OsString]) -> Flow {
                     "exit: {}: numeric argument required",
                     status.display()
                 ));
-                special_failure(shell, 2)
+                shell.fatal(2)
             }
         },
         _ => {
             shell.error("exit: too many arguments");
-            special_failure(shell, 2)
+            shell.fatal(2)
         }
     }
 }
 
-/// `cd [dir]` と `cd -`。
+/// `cd [--] [dir]` と `cd -`。
 fn cd(shell: &mut Shell, args: &[OsString]) -> Flow {
     shell.last_status = match change_dir(shell, args) {
         Ok(()) => 0,
@@ -123,17 +163,25 @@ fn cd(shell: &mut Shell, args: &[OsString]) -> Flow {
 fn change_dir(shell: &mut Shell, args: &[OsString]) -> Result<(), String> {
     let variable = |name: &str| {
         shell
-            .env
-            .get(OsStr::new(name))
+            .variables
+            .get(name)
             .filter(|value| !value.is_empty())
-            .cloned()
+            .map(OsStr::to_owned)
             .ok_or_else(|| format!("{name} not set"))
+    };
+    let args = match args {
+        [dashes, args @ ..] if dashes == "--" => args,
+        args => args,
     };
     let (target, print) = match args {
         [] => (variable("HOME")?, false),
         [dir] if dir == "-" => (variable("OLDPWD")?, true),
         [dir] if dir.as_bytes().starts_with(b"-") => {
             return Err(format!("{}: options are not supported yet", dir.display()));
+        }
+        // 別の場所を探さずに移動すると、間違った場所に入るかもしれない。
+        [dir] if searches_cdpath(dir) && variable("CDPATH").is_ok() => {
+            return Err("CDPATH is not supported yet".into());
         }
         [dir] => (dir.clone(), false),
         _ => return Err("too many arguments".into()),
@@ -151,19 +199,36 @@ fn change_dir(shell: &mut Shell, args: &[OsString]) -> Result<(), String> {
     let new = resolve(base, target_path).map_err(fail)?;
     env::set_current_dir(&new).map_err(fail)?;
 
-    match old {
-        Ok(old) => shell.env.insert("OLDPWD".into(), old.into()),
-        Err(_) => shell.env.remove(OsStr::new("OLDPWD")),
+    let variables = &mut shell.variables;
+    let old = match old {
+        Ok(old) => set_exported(variables, "OLDPWD", old.into_os_string().into_vec()),
+        Err(_) => variables.unset("OLDPWD"),
     };
-    shell.env.insert("PWD".into(), new.clone().into());
+    let new = new.into_os_string().into_vec();
+    let pwd = set_exported(variables, "PWD", new.clone());
+    // 移動は済んでいるので、片方を変えられなくても、もう片方は変えておく。
+    old.and(pwd).map_err(|err| err.to_string())?;
 
     // 移動は済んでいても、出力できなければ失敗にする。dash と bash も同じ。
     if print {
-        let mut line = new.into_os_string().into_vec();
+        let mut line = new;
         line.push(b'\n');
-        fd::write_all(libc::STDOUT_FILENO, &line)
-            .map_err(|err| format!("write error: {}", describe(&err)))?;
+        write(&line)?;
     }
+    Ok(())
+}
+
+/// `cd` が CDPATH から探す名前か。`/`、`.`、`..` で始まるものは探さない。
+fn searches_cdpath(dir: &OsStr) -> bool {
+    !matches!(
+        dir.as_bytes().split(|&byte| byte == b'/').next(),
+        Some(b"" | b"." | b"..")
+    )
+}
+
+fn set_exported(variables: &mut Variables, name: &str, value: Vec<u8>) -> Result<(), ReadOnly> {
+    variables.set(name, value)?;
+    variables.export(name);
     Ok(())
 }
 
@@ -173,8 +238,8 @@ fn change_dir(shell: &mut Shell, args: &[OsString]) -> Result<(), String> {
 /// いると OS も答えられないので、そのときは最後にわかっていた場所として PWD を使う。
 pub fn logical_cwd(shell: &Shell) -> io::Result<PathBuf> {
     let pwd = shell
-        .env
-        .get(OsStr::new("PWD"))
+        .variables
+        .get("PWD")
         .map(Path::new)
         .filter(|pwd| is_clean(pwd));
     if let Some(pwd) = pwd

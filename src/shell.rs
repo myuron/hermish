@@ -1,9 +1,10 @@
 //! シェルの状態と、読む → 解析する → 実行する のループ。
 
-use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::fmt::Display;
 use std::io::{self, IsTerminal};
+use std::os::unix::ffi::OsStringExt;
 
 use hermish::syntax::{ErrorKind, Parser, Source};
 
@@ -13,10 +14,16 @@ use crate::input::{self, LineReader, Stdin};
 use crate::message::{self, describe};
 use crate::signals;
 use crate::support;
+use crate::variables::Variables;
 
 pub struct Shell {
-    /// 子プロセスに渡す環境変数。
-    pub env: HashMap<OsString, OsString>,
+    /// `$0`。起動されたときの名前。
+    pub name: OsString,
+    /// `$$`。サブシェルの中でも変わらない。
+    pub pid: u32,
+    pub variables: Variables,
+    /// `$1` から順に並ぶ。`shift` を繰り返しても遅くならないように、前から取り出せる。
+    pub positional: VecDeque<OsString>,
     /// 直前のコマンドの終了ステータス。
     pub last_status: u8,
     /// 実行中のコマンドが始まる行。
@@ -25,9 +32,12 @@ pub struct Shell {
 }
 
 impl Shell {
-    pub fn new() -> Self {
+    pub fn new(name: OsString) -> Self {
         let mut shell = Shell {
-            env: std::env::vars_os().collect(),
+            name,
+            pid: std::process::id(),
+            variables: Variables::from_environment(std::env::vars_os()),
+            positional: VecDeque::new(),
             last_status: 0,
             line: 1,
             // 対話かどうかは、POSIX の sh と同じく標準入力と標準エラーで決める。
@@ -35,9 +45,21 @@ impl Shell {
         };
         // 引き継いだ PWD が実際の現在地と違うことがあるので、合わせておく。
         if let Ok(cwd) = builtins::logical_cwd(&shell) {
-            shell.env.insert("PWD".into(), cwd.into());
+            shell.initialize("PWD", cwd.into_os_string().into_vec());
+            shell.variables.export("PWD");
         }
+        // 危険な IFS を受け継がないように、いつも既定の値から始める(XCU 2.5.3)。
+        shell.initialize("IFS", b" \t\n".to_vec());
+        let parent = std::os::unix::process::parent_id();
+        shell.initialize("PPID", parent.to_string().into_bytes());
+        // 代入するまでは、`expand` が実行中の行を返す。
+        _ = shell.variables.unset("LINENO");
         shell
+    }
+
+    fn initialize(&mut self, name: &str, value: Vec<u8>) {
+        // 読み取り専用の変数は、まだないので、失敗しない。
+        _ = self.variables.set(name, value);
     }
 
     /// EOF か `exit` まで実行し、シェル自身の終了ステータスを返す。
@@ -109,6 +131,16 @@ impl Shell {
         }
     }
 
+    /// 続けてはいけない誤りのあと、どうするか。対話でなければ終わり、対話なら、残りを
+    /// やめて新しい入力を待つ(XCU 2.8.1)。
+    pub fn fatal(&mut self, status: u8) -> Flow {
+        self.last_status = status;
+        match self.interactive {
+            true => Flow::Interrupted,
+            false => Flow::Exit(status),
+        }
+    }
+
     /// 正しく実行できないコマンドを断る。
     ///
     /// 構文が間違っていると、続きの行は、断ったコマンドの一部かもしれない。単独で実行
@@ -116,12 +148,10 @@ impl Shell {
     /// 行を捨てる。
     fn reject(&mut self, message: impl Display) -> Flow {
         self.error(message);
-        self.last_status = 2;
-        if !self.interactive {
-            return Flow::Exit(2);
+        if self.interactive {
+            input::discard_typed_lines();
         }
-        input::discard_typed_lines();
-        Flow::Interrupted
+        self.fatal(2)
     }
 }
 
