@@ -147,10 +147,38 @@ fn parts(shell: &Shell, parts: &[WordPart], quoted: bool, output: &mut Output) -
 }
 
 fn parameter(shell: &Shell, expansion: &ParameterExpansion, quoted: bool, output: &mut Output) {
-    let value = lookup(shell, &expansion.parameter);
-    output.expanded(shell, &value.unwrap_or_default(), quoted);
+    let is_star = match expansion.parameter {
+        Parameter::Special(SpecialParameter::At) => false,
+        Parameter::Special(SpecialParameter::Star) => true,
+        _ => {
+            let value = lookup(shell, &expansion.parameter);
+            output.expanded(shell, &value.unwrap_or_default(), quoted);
+            return;
+        }
+    };
+    positional(shell, is_star, quoted, output);
 }
 
+/// `$@` と `$*`(XCU 2.5.2)。
+fn positional(shell: &Shell, is_star: bool, quoted: bool, output: &mut Output) {
+    let separate = output.context == Context::Fields && !(is_star && quoted);
+    if separate {
+        for (i, value) in shell.positional.iter().enumerate() {
+            if i > 0 {
+                output.fields.end_field();
+            }
+            output.expanded(shell, value.as_bytes(), quoted);
+        }
+        return;
+    }
+    let separator = match is_star {
+        true => Separators::new(&shell.variables).first(),
+        // 語を分けられない場所での `$@` は、規格では決まっていない。
+        false => b" ",
+    };
+    let values: Vec<&[u8]> = shell.positional.iter().map(|v| v.as_bytes()).collect();
+    output.expanded(shell, &values.join(separator), quoted);
+}
 /// 値。未設定なら `None`。
 fn lookup<'a>(shell: &'a Shell, parameter: &Parameter) -> Option<Cow<'a, [u8]>> {
     let text = match parameter {
@@ -161,6 +189,10 @@ fn lookup<'a>(shell: &'a Shell, parameter: &Parameter) -> Option<Cow<'a, [u8]>> 
             None => return None,
         },
         Parameter::Positional(0) => return Some(shell.name.as_bytes().into()),
+        Parameter::Positional(number) => {
+            let value = shell.positional.get(*number as usize - 1)?;
+            return Some(value.as_bytes().into());
+        }
         Parameter::Special(special) => match special {
             SpecialParameter::Status => shell.last_status.to_string(),
             // まだ変えられる設定はなく、対話かどうかだけがある。
@@ -169,9 +201,11 @@ fn lookup<'a>(shell: &'a Shell, parameter: &Parameter) -> Option<Cow<'a, [u8]>> 
             SpecialParameter::ShellPid => shell.pid.to_string(),
             // `&` がまだ動かないので、設定されることがない。
             SpecialParameter::BackgroundPid => return None,
-            _ => unreachable!("support::check() rejects these parameters"),
+            SpecialParameter::Count => shell.positional.len().to_string(),
+            SpecialParameter::At | SpecialParameter::Star => {
+                unreachable!("positional() expands these")
+            }
         },
-        Parameter::Positional(_) => unreachable!("support::check() rejects these parameters"),
     };
     Some(text.into_bytes().into())
 }

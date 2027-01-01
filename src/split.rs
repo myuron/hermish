@@ -34,6 +34,11 @@ impl<'a> Separators<'a> {
         Separators { ifs, encoding }
     }
 
+    /// `"$*"` をつなぐ文字。IFS の最初の文字で、IFS が空なら空(XCU 2.5.2)。
+    pub fn first(&self) -> &'a [u8] {
+        self.encoding.first(self.ifs)
+    }
+
     /// `text` の先頭にある区切り。
     fn at(&self, text: &[u8]) -> Option<Separator> {
         let first = self.encoding.first(text);

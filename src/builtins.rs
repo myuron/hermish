@@ -1,6 +1,7 @@
 //! 組み込みコマンド。シェル自身の状態を変えるので、子プロセスにはできない。
 
 mod export;
+pub mod set;
 
 use std::env;
 use std::ffi::{OsStr, OsString};
@@ -37,7 +38,10 @@ pub fn find(name: &OsStr) -> Option<Builtin> {
         b"cd" => (cd, false),
         b"exit" => (exit, true),
         b"export" => (export::export, true),
+        b":" => (colon, true),
         b"readonly" => (export::readonly, true),
+        b"set" => (set::set, true),
+        b"shift" => (set::shift, true),
         b"unset" => (export::unset, true),
         _ => return None,
     };
@@ -46,21 +50,19 @@ pub fn find(name: &OsStr) -> Option<Builtin> {
 
 /// POSIX にあるが、まだ実装していない組み込みか。
 ///
-/// `set -e` や `umask 077` を「見つからないコマンド」として流すと、効かないまま続きを
+/// `eval` や `umask 077` を「見つからないコマンド」として流すと、効かないまま続きを
 /// 実行してしまうので、未対応の構文と同じように扱う。`kill` のように、外部コマンドで
 /// 足りるものは含めない。
 pub fn is_unsupported(name: &OsStr) -> bool {
     matches!(
         name.as_bytes(),
         // 特殊組み込み(XCU 2.15)。
-        b"." | b":"
+        b"."
             | b"break"
             | b"continue"
             | b"eval"
             | b"exec"
             | b"return"
-            | b"set"
-            | b"shift"
             | b"times"
             | b"trap"
             // シェル自身の状態を読み書きする組み込み(XCU 1.7)。
@@ -117,6 +119,12 @@ fn options<'a>(args: &'a [OsString], known: &[u8]) -> Result<(Vec<u8>, &'a [OsSt
 fn write(output: &[u8]) -> Result<(), String> {
     fd::write_all(libc::STDOUT_FILENO, output)
         .map_err(|err| format!("write error: {}", describe(&err)))
+}
+
+/// 何もしない。引数の展開や、リダイレクト、代入のために使う。
+fn colon(shell: &mut Shell, _: &[OsString]) -> Flow {
+    shell.last_status = 0;
+    Flow::Continue
 }
 
 /// `exit [n]`。n を省くと、直前のコマンドの終了ステータスで終わる。

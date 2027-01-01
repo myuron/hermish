@@ -49,6 +49,95 @@ fn variables_are_replaced_by_their_values() {
     ]);
 }
 
+/// `$@` と `$*`(XCU 2.5.2)。
+#[test]
+fn positional_parameters_are_expanded() {
+    check(&[
+        (
+            "set a 'b  c' d; p $# \"$1\" \"$2\" $3$4 ${3}",
+            "<3><a><b  c><d><d>\n",
+        ),
+        (
+            "set 1 2 3 4 5 6 7 8 9 x; p $10 ${10} ${010}",
+            "<10><x><x>\n",
+        ),
+        (
+            "set a 'b c'; p \"$@\" $@; p \"$*\" $*",
+            "<a><b c><a><b><c>\n<a b c><a><b><c>\n",
+        ),
+        // 前後の文字列は、最初と最後につながる。
+        (
+            "set a 'b c'; p \"x$@y\" x$@y \"$@$@\"",
+            "<xa><b cy><xa><b><cy><a><b ca><b c>\n",
+        ),
+        (
+            "set '' ''; p \"$@\" x$@y; p $@; p \"$*\"",
+            "<><><x><y>\n\n< >\n",
+        ),
+        (
+            "p \"$@\" $@ $*; p \"$@\"'' \"$*\"; p x\"$@\"y",
+            "\n<><>\n<xy>\n",
+        ),
+        (
+            "IFS=-+; set a 'b c'; p \"$*\" $*; x=$*; p \"$x\"",
+            "<a-b c><a><b c>\n<a-b c>\n",
+        ),
+        (
+            "IFS=; set a 'b c'; p \"$*\" $* \"$@\"",
+            "<ab c><a><b c><a><b c>\n",
+        ),
+        (
+            "unset IFS; set a b; p \"$*\"; IFS=' :'; set 'a ' ':b'; p $@",
+            "<a b>\n<a><><b>\n",
+        ),
+        ("LC_ALL=C.UTF-8 IFS=、。; set a b; p \"$*\"", "<a、b>\n"),
+        // 区切れない場所の `$@` は、IFS ではなく空白でつなぐ。
+        ("IFS=:; set a b; x=$@; p \"$x\"", "<a b>\n"),
+        (
+            "set a 'b  c'; x=$@ y=\"$@\"; p \"$x\" \"$y\"; cat <<E\n$@\nE",
+            "<a b  c><a b  c>\na b  c\n",
+        ),
+    ]);
+}
+
+#[test]
+fn set_and_shift_change_the_positional_parameters() {
+    check(&[
+        (
+            "set a b c; shift; p $@; shift 2; p $#; shift 0",
+            "<b><c>\n<0>\n",
+        ),
+        (
+            "set -- -a b; p $@; set x; p $@; set --; p $#",
+            "<-a><b>\n<x>\n<0>\n",
+        ),
+        ("set a b; set -- \"$2\" \"$1\"; p $@", "<b><a>\n"),
+        ("set a; set b | shift; p $@", "<a>\n"),
+        ("false; : $x ignored; p $?", "<0>\n"),
+    ]);
+    let (stdout, stderr, _) = run_in(".".as_ref(), "set a; shift 2; echo $? $1; shift x; echo no");
+    assert_eq!(stdout, "1 a\n");
+    assert_eq!(
+        stderr,
+        "hermish: line 1: shift: not enough positional parameters\n\
+         hermish: line 1: shift: x: not a valid number\n"
+    );
+}
+
+/// 読み直せる形で、名前の順に出す。
+#[test]
+fn set_lists_the_variables() {
+    let output = run(
+        hermish().env_clear().env("PPID", "0").current_dir("/"),
+        "b='a  b' PPID=1; export c; set; x='it'\\''s' set | tail -n 1",
+    );
+    assert_eq!(stderr(&output), "");
+    assert_eq!(
+        stdout(&output),
+        "IFS=' \t\n'\nPPID=1\nPWD=/\nb='a  b'\nx='it'\\''s'\n"
+    );
+}
+
 /// 単語分割(XCU 2.6.5)。細かい規則は `src/split.rs` で確かめている。
 #[test]
 fn unquoted_values_are_split() {

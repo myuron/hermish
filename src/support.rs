@@ -9,11 +9,12 @@ use std::os::unix::ffi::OsStrExt;
 
 use hermish::syntax::Span;
 use hermish::syntax::ast::{
-    Command, CommandKind, List, Parameter, ParameterExpansion, ParameterOp, PartKind, Redirect,
-    RedirectOp, RedirectTarget, SpecialParameter, Word, WordPart,
+    Command, CommandKind, List, ParameterOp, PartKind, Redirect, RedirectOp, RedirectTarget, Word,
+    WordPart,
 };
 
 use crate::builtins;
+use crate::message;
 use crate::pattern::Finder;
 
 /// まだ実行できない構文か、組み込みコマンド。
@@ -82,11 +83,19 @@ impl Checker<'_> {
         for redirect in &command.redirects {
             self.redirect(redirect)?;
         }
-        if let Some(name) = simple.words.first().and_then(Word::without_quotes)
-            && let name = OsStr::from_bytes(&name)
-            && builtins::is_unsupported(name)
-        {
-            return Err(self.error(format!("{}: not supported yet", name.display())));
+        let mut words = simple.words.iter().map(Word::without_quotes);
+        if let Some(Some(name)) = words.next() {
+            let name = OsStr::from_bytes(&name);
+            if builtins::is_unsupported(name) {
+                return Err(self.error(format!("{}: not supported yet", name.display())));
+            }
+            if name == "set"
+                && let Some(Some(option)) = words.next()
+                && let option = OsStr::from_bytes(&option)
+                && builtins::set::is_option(option)
+            {
+                return Err(self.feature("options of `set` are", &message::name(option)));
+            }
         }
         Ok(())
     }
@@ -120,7 +129,7 @@ impl Checker<'_> {
                 PartKind::Literal(_) | PartKind::Quoted(_) => {}
                 // 使わない枝にあるだけなら問題ないので、展開するときのエラーにする。
                 PartKind::BadSubstitution(_) => {}
-                PartKind::Parameter(expansion) if can_expand(expansion) => {}
+                PartKind::Parameter(expansion) if expansion.op == ParameterOp::Value => {}
                 PartKind::DoubleQuoted(inner) => self.parts(inner)?,
                 PartKind::Tilde(_) => {
                     return Err(self.feature("tilde expansion is", &self.source(part.span)));
@@ -155,17 +164,6 @@ impl Checker<'_> {
         let text = String::from_utf8_lossy(text);
         text.lines().next().unwrap_or_default().into()
     }
-}
-
-fn can_expand(expansion: &ParameterExpansion) -> bool {
-    let positional = matches!(
-        expansion.parameter,
-        Parameter::Positional(1..)
-            | Parameter::Special(
-                SpecialParameter::At | SpecialParameter::Star | SpecialParameter::Count
-            )
-    );
-    !positional && expansion.op == ParameterOp::Value
 }
 
 /// 引用符の外に、パス名展開の記号があるか。展開した値は、展開するときに調べる。
@@ -232,7 +230,9 @@ mod tests {
                 "pathname expansion is not supported yet: `[a'b']`",
             ),
             ("ls ~/a", "tilde expansion is not supported yet: `~`"),
-            ("'s'et -e", "set: not supported yet"),
+            ("'e'val a", "eval: not supported yet"),
+            ("s'et' -e", "options of `set` are not supported yet: `-e`"),
+            ("set + a", "options of `set` are not supported yet: `+`"),
         ] {
             assert_eq!(check(line), Err(message.into()), "{line}");
         }
@@ -249,6 +249,7 @@ mod tests {
             "ls '*' ][",
             "a=* b='$c' d$e",
             "echo ${x!}",
+            "set -- -e $1",
             "$a >$b 2>&$c",
             "cat <<E\na\\$(b) $b *\nE",
             "cat <<'E'\n$a\nE",

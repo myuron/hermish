@@ -1,5 +1,6 @@
 //! シェルの状態と、読む → 解析する → 実行する のループ。
 
+use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::fmt::Display;
 use std::io::{self, IsTerminal};
@@ -21,6 +22,8 @@ pub struct Shell {
     /// `$$`。サブシェルの中でも変わらない。
     pub pid: u32,
     pub variables: Variables,
+    /// `$1` から順に並ぶ。`shift` を繰り返しても遅くならないように、前から取り出せる。
+    pub positional: VecDeque<OsString>,
     /// 直前のコマンドの終了ステータス。
     pub last_status: u8,
     /// 実行中のコマンドが始まる行。
@@ -34,6 +37,7 @@ impl Shell {
             name,
             pid: std::process::id(),
             variables: Variables::from_environment(std::env::vars_os()),
+            positional: VecDeque::new(),
             last_status: 0,
             line: 1,
             // 対話かどうかは、POSIX の sh と同じく標準入力と標準エラーで決める。
