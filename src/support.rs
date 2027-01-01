@@ -67,9 +67,8 @@ impl Checker<'_> {
                 return Err(self.compound(if l.until { "until" } else { "while" }));
             }
         };
-        if let Some(assignment) = simple.assignments.first() {
-            let name = format!("{}=", assignment.name);
-            return Err(self.feature("assignments are", &name));
+        for assignment in &simple.assignments {
+            self.parts(&assignment.value.parts)?;
         }
         for word in &simple.words {
             if has_pattern(word) {
@@ -211,7 +210,8 @@ mod tests {
                 "compound commands are not supported yet: `until`",
             ),
             ("f() { a; }", "functions are not supported yet: `f`"),
-            ("HOME=/ cd", "assignments are not supported yet: `HOME=`"),
+            ("a=b$c", "expansion is not supported yet: `$c`"),
+            ("a=b:~/c d", "tilde expansion is not supported yet: `~`"),
             ("rm *.o", "pathname expansion is not supported yet: `*.o`"),
             ("ls 'a'?", "pathname expansion is not supported yet: `'a'?`"),
             (
@@ -234,6 +234,7 @@ mod tests {
             "a; ! b && c || d | e",
             "[ -d / ]",
             "ls '*' ][",
+            "a=* b='$c' d",
             "cat <<E\na\\$b *\nE",
             "cat <<'E'\n$a\nE",
             ">a b <* 2>&1 3<&'-'",

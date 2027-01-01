@@ -252,7 +252,7 @@ fn unsupported_constructs_run_none_of_their_lines() {
         "function f {\nrm keep\n}\n",
         "{\nrm keep\n}\n",
         "sleep 0 &\nrm keep\n",
-        "HOME=/\nrm keep\n",
+        "HOME=$x\nrm keep\n",
         "set -e\nfalse\nrm keep\n",
         "return\nrm keep\n",
         "umask 077\nrm keep\n",

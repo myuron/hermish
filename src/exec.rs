@@ -6,7 +6,7 @@ use std::ffi::OsString;
 use std::io::{self, ErrorKind};
 use std::os::fd::OwnedFd;
 
-use hermish::syntax::ast::{AndOr, Command, CommandKind, Connector, List, Pipeline};
+use hermish::syntax::ast::{AndOr, Assignment, Command, CommandKind, Connector, List, Pipeline};
 
 use crate::builtins::{self, Builtin, Flow};
 use crate::message::{self, describe};
@@ -114,16 +114,18 @@ struct Ends {
     next: Option<OwnedFd>,
 }
 
-/// 実行する直前の単純コマンド。語は展開してある。
-struct Simple {
+/// 実行する直前の単純コマンド。語とリダイレクトは展開してある。
+struct Simple<'a> {
     /// コマンド名と引数。リダイレクトだけなら空。
     words: Vec<OsString>,
     builtin: Option<Builtin>,
     redirects: Vec<redirect::Action>,
+    /// 展開と代入は、リダイレクトのあとに行う(XCU 2.9.1.1)。
+    assignments: &'a [Assignment],
 }
 
-impl Simple {
-    fn new(command: &Command) -> Self {
+impl<'a> Simple<'a> {
+    fn new(command: &'a Command) -> Self {
         let CommandKind::Simple(simple) = &command.kind else {
             unreachable!("support::check() rejects other commands");
         };
@@ -132,6 +134,7 @@ impl Simple {
             builtin: words.first().and_then(|name| builtins::find(name)),
             words,
             redirects: redirect::expand(&command.redirects),
+            assignments: &simple.assignments,
         }
     }
 
@@ -165,14 +168,36 @@ fn command(shell: &mut Shell, command: &Command) -> Flow {
     run_here(shell, &command)
 }
 
-/// 組み込みコマンドか、リダイレクトだけのコマンドを、今のプロセスで実行する。
+/// 組み込みコマンドか、コマンド名のないコマンドを、今のプロセスで実行する。
 fn run_here(shell: &mut Shell, command: &Simple) -> Flow {
-    match command.builtin {
-        Some(builtin) => (builtin.run)(shell, &command.words[1..]),
-        None => {
-            shell.last_status = 0;
-            Flow::Continue
-        }
+    let Some(builtin) = command.builtin else {
+        assign(shell, command.assignments);
+        shell.last_status = 0;
+        return Flow::Continue;
+    };
+    let args = &command.words[1..];
+    // 特殊組み込みの前の代入は、終わったあとも残る(XCU 2.9.1.2)。
+    if builtin.special {
+        assign(shell, command.assignments);
+        return (builtin.run)(shell, args);
+    }
+    assign_temporarily(shell, command.assignments);
+    let flow = (builtin.run)(shell, args);
+    shell.variables.end_temporary();
+    flow
+}
+
+/// 左から順に代入する。あとの値では、前に代入した変数を使える。
+fn assign(shell: &mut Shell, assignments: &[Assignment]) {
+    for Assignment { name, value, .. } in assignments {
+        shell.variables.set(name, expand::value(value));
+    }
+}
+
+/// 1つのコマンドの間だけ代入する。終わったら `end_temporary` を呼ぶこと。
+fn assign_temporarily(shell: &mut Shell, assignments: &[Assignment]) {
+    for Assignment { name, value, .. } in assignments {
+        shell.variables.set_temporarily(name, expand::value(value));
     }
 }
 
@@ -224,8 +249,7 @@ fn start(shell: &mut Shell, command: &Simple, ends: &mut Ends) -> Started {
     // 待つと、相手が入力の終わりに気づけない。ここを出るときに閉じる。
     let mut redirected = Redirected::default();
     connect(shell, command, ends, &mut redirected)?;
-    let image = find(shell, command)?;
-    image
+    prepare(shell, command)?
         .spawn()
         .map_err(|err| cannot_execute(shell, command, &err))
 }
@@ -239,7 +263,7 @@ fn run_in_child(shell: &mut Shell, command: &Simple, mut ends: Ends) -> Ended {
         return ended;
     }
     if command.is_external() {
-        return match find(shell, command) {
+        return match prepare(shell, command) {
             Ok(image) => cannot_execute(shell, command, &image.exec()),
             Err(ended) => ended,
         };
@@ -279,7 +303,15 @@ fn redirection_failed(shell: &Shell, err: &redirect::Failure) -> Ended {
     FAILED
 }
 
-/// 外部コマンドのファイルを探し、起動する準備をする。
+/// 外部コマンドを起動する準備をする。前に書かれた代入は、そのコマンドにだけ伝わる。
+fn prepare(shell: &mut Shell, command: &Simple) -> Result<Image, Ended> {
+    assign_temporarily(shell, command.assignments);
+    let image = find(shell, command);
+    shell.variables.end_temporary();
+    image
+}
+
+/// 外部コマンドのファイルを探す。`PATH=... cmd` では、代入した PATH から探す。
 fn find(shell: &Shell, command: &Simple) -> Result<Image, Ended> {
     let name = &command.words[0];
     let Some(program) = find_program(shell, name) else {

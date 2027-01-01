@@ -151,14 +151,15 @@ fn change_dir(shell: &mut Shell, args: &[OsString]) -> Result<(), String> {
     let new = resolve(base, target_path).map_err(fail)?;
     env::set_current_dir(&new).map_err(fail)?;
 
+    let variables = &mut shell.variables;
     match old {
-        Ok(old) => shell
-            .variables
-            .export("OLDPWD", old.into_os_string().into_vec()),
-        Err(_) => shell.variables.unset("OLDPWD"),
+        Ok(old) => variables.set("OLDPWD", old.into_os_string().into_vec()),
+        Err(_) => variables.unset("OLDPWD"),
     };
     let new = new.into_os_string().into_vec();
-    shell.variables.export("PWD", new.clone());
+    variables.set("PWD", new.clone());
+    variables.export("OLDPWD");
+    variables.export("PWD");
 
     // 移動は済んでいても、出力できなければ失敗にする。dash と bash も同じ。
     if print {

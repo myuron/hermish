@@ -12,16 +12,19 @@ pub fn words(words: &[Word]) -> Vec<OsString> {
 }
 
 pub fn word(word: &Word) -> OsString {
+    OsString::from_vec(value(word))
+}
+
+/// 代入する値。
+pub fn value(word: &Word) -> Vec<u8> {
     let mut value = Vec::new();
     append(&word.parts, &mut value);
-    OsString::from_vec(value)
+    value
 }
 
 /// ヒアドキュメントの本文。
 pub fn here_doc(here_doc: &HereDoc) -> Vec<u8> {
-    let mut value = Vec::new();
-    append(&here_doc.body().parts, &mut value);
-    value
+    value(here_doc.body())
 }
 
 fn append(parts: &[WordPart], value: &mut Vec<u8>) {

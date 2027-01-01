@@ -34,9 +34,8 @@ impl Shell {
         };
         // 引き継いだ PWD が実際の現在地と違うことがあるので、合わせておく。
         if let Ok(cwd) = builtins::logical_cwd(&shell) {
-            shell
-                .variables
-                .export("PWD", cwd.into_os_string().into_vec());
+            shell.variables.set("PWD", cwd.into_os_string().into_vec());
+            shell.variables.export("PWD");
         }
         shell
     }
