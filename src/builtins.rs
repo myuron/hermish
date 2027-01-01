@@ -70,6 +70,15 @@ pub fn is_unsupported(name: &OsStr) -> bool {
     )
 }
 
+/// 特殊組み込みの失敗。対話でなければ、シェルを終える(XCU 2.8.1)。
+fn special_failure(shell: &mut Shell, status: u8) -> Flow {
+    shell.last_status = status;
+    match shell.interactive {
+        true => Flow::Interrupted,
+        false => Flow::Exit(status),
+    }
+}
+
 /// `exit [n]`。n を省くと、直前のコマンドの終了ステータスで終わる。
 fn exit(shell: &mut Shell, args: &[OsString]) -> Flow {
     match args {
@@ -81,13 +90,12 @@ fn exit(shell: &mut Shell, args: &[OsString]) -> Flow {
                     "exit: {}: numeric argument required",
                     status.display()
                 ));
-                Flow::Exit(2)
+                special_failure(shell, 2)
             }
         },
         _ => {
             shell.error("exit: too many arguments");
-            shell.last_status = 1;
-            Flow::Continue
+            special_failure(shell, 2)
         }
     }
 }

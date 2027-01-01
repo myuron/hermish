@@ -130,6 +130,18 @@ fn unsupported_syntax_does_not_end_the_session() {
     assert_eq!(shell.exit_code(), Some(3));
 }
 
+#[test]
+fn a_wrong_exit_does_not_end_the_session() {
+    let mut shell = Session::start();
+    shell.expect("$ ");
+    shell.send("exit 1 2; exit 7\n");
+    shell.expect("too many arguments\r\n$ ");
+    shell.send("exit abc\n");
+    shell.expect("numeric argument required\r\n$ ");
+    shell.send("exit\n");
+    assert_eq!(shell.exit_code(), Some(2));
+}
+
 /// 行番号は、スクリプトの場所を探すためのもの。
 #[test]
 fn errors_do_not_name_a_line() {

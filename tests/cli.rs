@@ -102,9 +102,15 @@ fn exit_stops_the_shell() {
 
     assert_eq!(run(&mut hermish(), "false\nexit\n").status.code(), Some(1));
 
-    let output = run(&mut hermish(), "exit abc\n");
-    assert_eq!(output.status.code(), Some(2));
-    assert!(stderr(&output).contains("numeric argument required"));
+    for (script, message) in [
+        ("exit abc\n", "numeric argument required"),
+        ("exit 1 2\n", "too many arguments"),
+    ] {
+        let output = run(&mut hermish(), &format!("{script}echo unreachable\n"));
+        assert_eq!(output.status.code(), Some(2));
+        assert_eq!(stdout(&output), "");
+        assert!(stderr(&output).contains(message));
+    }
 }
 
 #[test]
