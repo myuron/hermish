@@ -152,6 +152,26 @@ fn continues_with_the_next_line_after_an_error() {
     assert_eq!(parser.next_command().unwrap(), None);
 }
 
+/// エラーになったコマンドの途中の状態が、次のコマンドに混ざらない。
+#[test]
+fn an_error_leaves_nothing_for_the_next_command() {
+    for (text, expected) in [
+        // 使っていないトークン `b`。
+        ("a (b)\nc\n", "c;"),
+        // 本文を待っているヒアドキュメント。
+        ("a <<E )\nb\nc\n", "b;\nc;"),
+        // `$((` が算術展開ではないとわかった位置。
+        ("a $((b) ) )\nc $((1))\n", "c $((1));"),
+    ] {
+        let mut lines = Lines::new(text);
+        let mut parser = Parser::from_source(&mut lines);
+        assert!(parser.next_command().is_err(), "{text:?}");
+        let lists = parse_all(parser).unwrap();
+        let lists: Vec<String> = lists.iter().map(render).collect();
+        assert_eq!(lists.join("\n"), expected, "{text:?}");
+    }
+}
+
 #[test]
 fn read_errors_are_passed_on() {
     struct Interrupted;
@@ -170,9 +190,13 @@ fn read_errors_are_passed_on() {
 fn lists_and_pipelines() {
     for (text, expected) in [
         ("a b; c & d", "a b; c & d;"),
+        // 番号になるのは、`<` か `>` の前だけ。
+        ("a 2&", "a 2 &"),
         ("a && b || c | d", "a && b || c | d;"),
         ("! a | b && ! c", "! a | b && ! c;"),
         ("a\n\nb # c", "a;\nb;"),
+        // コメントの行は、`\` で終わっても次の行につながらない。
+        ("a # b\\\nc", "a;\nc;"),
     ] {
         assert_eq!(tree(text), expected, "{text:?}");
     }
@@ -271,6 +295,7 @@ fn command_substitution_and_arithmetic_expansion() {
         ("`a \\`b\\` \\$c`", "$(a $(b;) ${c};);"),
         // `\"` が `"` になるのは、外側に引用符があるときだけ。
         ("\"`a \\\"b\\\"`\" `a \\\"b`", "“$(a “b”;)” $(a ‘\"’b;);"),
+        ("\"${a-`b \\\"c\\\"`}\"", "“${a-$(b “c”;)}”;"),
         ("$((1 + (2) * $a))", "$((1 + (2) * ${a}));"),
         ("$((a) | b)", "$((a;) | b;);"),
         ("$((a); (b))", "$((a;); (b;););"),
@@ -295,6 +320,7 @@ fn falling_back_from_arithmetic_expansion_loses_nothing() {
         ),
         ("a <<E $((1))\nb\nE\n", "a $((1)) <<{b\n};"),
         ("a $((b '$([[ x ]])' ) )", "a $((b ‘$([[ x ]])’;););"),
+        ("a $((b '$(c (d)' ) )", "a $((b ‘$(c (d)’;););"),
         (
             "a $((: '((' ) )\nb\ncase a in c) d;; esac\ne\n",
             "a $((: ‘((’;););\nb;\ncase a {c){d;}};\ne;",
@@ -348,6 +374,7 @@ fn here_documents() {
         // 区切りの前の行が `\` で終わると、つながって区切りではなくなる。
         ("a <<E\nb\\\nE\nE", "a <<{bE\n};"),
         ("a <<EF\nb\nE\\\nF\n", "a <<{b\n};"),
+        ("a <<E\nb\\\\\nE\nc", "a <<{b\\\n};\nc;"),
         // `<<-` で除くのは、つないだあとの行の先頭のタブだけ。
         ("a <<-E\n\tb\\\n\tc\n\tE\n", "a <<{b\tc\n};"),
         ("a <<$x\nb\n$x\n", "a <<{b\n};"),
