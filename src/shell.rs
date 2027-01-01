@@ -6,15 +6,12 @@ use std::fmt::Display;
 use std::fs::File;
 use std::io::{self, IsTerminal};
 
-use hermish::syntax::ast::{CommandKind, List};
 use hermish::syntax::{ErrorKind, Parser, Source};
 
 use crate::builtins::{self, Flow};
 use crate::exec;
-use crate::expand;
 use crate::input::{self, LineReader};
 use crate::message;
-use crate::process::Ended;
 use crate::signals;
 use crate::support;
 
@@ -24,8 +21,8 @@ pub struct Shell {
     /// 直前のコマンドの終了ステータス。
     pub last_status: u8,
     /// 実行中のコマンドが始まる行。
-    line: usize,
-    interactive: bool,
+    pub line: usize,
+    pub interactive: bool,
 }
 
 impl Shell {
@@ -66,15 +63,16 @@ impl Shell {
             match parser.next_command() {
                 Ok(Some(list)) => {
                     let flow = match support::check(&list, parser.text()) {
-                        Ok(()) => self.run_list(&list),
+                        Ok(()) => exec::list(self, &list),
                         Err(err) => {
-                            parser.discard_rest();
                             self.line = err.line;
                             self.reject(err)
                         }
                     };
-                    if let Flow::Exit(status) = flow {
-                        return status;
+                    match flow {
+                        Flow::Continue => {}
+                        Flow::Interrupted => parser.discard_rest(),
+                        Flow::Exit(status) => return status,
                     }
                 }
                 Ok(None) => {
@@ -107,29 +105,6 @@ impl Shell {
         }
     }
 
-    /// `support::check` を通ったコマンドを実行する。
-    fn run_list(&mut self, list: &List) -> Flow {
-        let Some(item) = list.items.first() else {
-            return Flow::Continue;
-        };
-        let command = &item.and_or.first.commands[0];
-        let CommandKind::Simple(simple) = &command.kind else {
-            unreachable!("support::check() rejects other commands");
-        };
-        self.line = command.line;
-
-        let words = expand::words(&simple.words);
-        if let Some(builtin) = builtins::find(&words[0]) {
-            return builtin(self, &words[1..]);
-        }
-        let ended = exec::run(self, words);
-        self.last_status = ended.status();
-        if self.interactive && ended == Ended::Signaled(libc::SIGINT) {
-            message::write("\n");
-        }
-        Flow::Continue
-    }
-
     /// エラーを出す。対話でなければ、どこで起きたかがわかるように、行番号を付ける。
     pub fn error(&self, text: impl Display) {
         match self.interactive {
@@ -150,7 +125,7 @@ impl Shell {
             return Flow::Exit(2);
         }
         input::discard_typed_lines();
-        Flow::Continue
+        Flow::Interrupted
     }
 }
 

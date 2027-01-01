@@ -10,9 +10,13 @@ use std::path::{Component, Path, PathBuf};
 use crate::message::describe;
 use crate::shell::Shell;
 
-/// コマンドのあと、シェルを続けるか終えるか。
+/// コマンドのあと、どうするか。
 pub enum Flow {
+    /// 次のコマンドへ進む。
     Continue,
+    /// 読んであるコマンドの残りをやめて、新しい入力を待つ。対話のときだけ使う。
+    Interrupted,
+    /// シェルを終える。
     Exit(u8),
 }
 

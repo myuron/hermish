@@ -267,15 +267,16 @@ fn unsupported_constructs_run_none_of_their_lines() {
         "case a in\nb)\nrm keep\nesac\n",
         "function f {\nrm keep\n}\n",
         "{\nrm keep\n}\n",
-        "! true\nrm keep\n",
+        "sleep 0 &\nrm keep\n",
         "HOME=/\nrm keep\n",
         "set -e\nfalse\nrm keep\n",
         "return\nrm keep\n",
         "umask 077\nrm keep\n",
         "alias a=b\nrm keep\n",
         "rm keep; if false; then a; fi\n",
-        "rm keep; rm keep\n",
-        "false && rm keep\n",
+        "rm keep; echo $x\n",
+        "rm keep && rm keep &\n",
+        "rm keep || set -e\n",
         "f() {\nrm keep\n}\n",
         "cat <<E\na\nE\nrm keep\n",
         "echo $(rm keep)\nrm keep\n",
@@ -312,6 +313,49 @@ fn syntax_errors_stop_a_script_with_the_line_number() {
         assert_eq!(output.status.code(), Some(2), "{script}");
         assert!(dir.join("keep").exists(), "ran rm: {script}");
     }
+}
+
+/// `a` は成功、`x` は失敗するコマンドを表す。実行したコマンドと、終了ステータスを比べる。
+#[test]
+fn lists_run_from_left_to_right() {
+    let dir = temp_dir("lists");
+    write_script(&dir.join("a"), "#!/bin/sh\nprintf a\n");
+    write_script(&dir.join("x"), "#!/bin/sh\nprintf x\nexit 3\n");
+    for (script, ran, status) in [
+        ("a; x; a", "axa", 0),
+        ("a; x;", "ax", 3),
+        ("a && x && a", "ax", 3),
+        ("x && a", "x", 3),
+        // 優先順位は同じで、左から順に結び付く。
+        ("x && a || a", "xa", 0),
+        ("a || x && a", "aa", 0),
+        ("x || x; a", "xxa", 0),
+        ("a &&\n\n  x ||\na", "axa", 0),
+        ("! a", "a", 1),
+        ("! x", "x", 0),
+        ("! a || x", "ax", 3),
+        ("! x && a", "xa", 0),
+        ("no-such-command || a", "a", 0),
+        ("x; exit; a", "x", 3),
+        ("a && exit 4 || a", "a", 4),
+        ("! exit 5", "", 5),
+        ("cd /no/such/dir || a", "a", 0),
+    ] {
+        let output = run(hermish().env("PATH", &dir), script);
+        assert_eq!(stdout(&output), ran, "{script}");
+        assert_eq!(output.status.code(), Some(status), "{script}");
+    }
+}
+
+#[test]
+fn errors_name_the_line_inside_a_list() {
+    let output = run(&mut hermish(), "true; x1; true &&\nx2; x3\n");
+    assert_eq!(
+        stderr(&output),
+        "hermish: line 1: x1: command not found\n\
+         hermish: line 2: x2: command not found\n\
+         hermish: line 2: x3: command not found\n"
+    );
 }
 
 #[test]

@@ -210,6 +210,20 @@ fn ctrl_c_stops_the_running_command_but_not_the_shell() {
     assert_eq!(shell.exit_code(), Some(128 + libc::SIGINT));
 }
 
+#[test]
+fn ctrl_c_stops_the_rest_of_the_list() {
+    let mut shell = Session::start();
+    shell.expect("$ ");
+    shell.send("! cat || exit 9; exit 8\n");
+    shell.expect("exit 8\r\n");
+    shell.send("ready\n");
+    shell.expect("ready\r\nready\r\n");
+    shell.send("\x03");
+    shell.expect("^C\r\n$ ");
+    shell.send("exit\n");
+    assert_eq!(shell.exit_code(), Some(128 + libc::SIGINT));
+}
+
 /// `$((` が算術展開でないとわかるまでに、次の行まで読んでいる。
 #[test]
 fn lines_read_ahead_are_discarded_too() {

@@ -6,7 +6,7 @@
 use std::fmt;
 
 use hermish::syntax::Span;
-use hermish::syntax::ast::{Command, CommandKind, Connector, List, PartKind, Word, WordPart};
+use hermish::syntax::ast::{Command, CommandKind, List, PartKind, Word, WordPart};
 
 use crate::{builtins, expand};
 
@@ -26,34 +26,22 @@ impl fmt::Display for Unsupported {
 
 /// 全体を実行できるか。`text` は、`list` の位置が指す入力。
 pub fn check(list: &List, text: &[u8]) -> Result<(), Unsupported> {
-    let Some(item) = list.items.first() else {
-        return Ok(());
-    };
-    let pipeline = &item.and_or.first;
-    let command = &pipeline.commands[0];
-    let check = Checker {
-        text,
-        line: command.line,
-    };
-    if pipeline.negated {
-        return Err(check.feature("`!` is", "!"));
-    }
-    check.command(command)?;
-    if pipeline.commands.len() > 1 {
-        return Err(check.feature("pipelines are", "|"));
-    }
-    if let Some((connector, _)) = item.and_or.rest.first() {
-        let found = match connector {
-            Connector::And => "&&",
-            Connector::Or => "||",
-        };
-        return Err(check.feature("lists are", found));
-    }
-    if item.background {
-        return Err(check.feature("lists are", "&"));
-    }
-    if list.items.len() > 1 {
-        return Err(check.feature("lists are", ";"));
+    for item in &list.items {
+        let rest = item.and_or.rest.iter().map(|(_, pipeline)| pipeline);
+        for pipeline in std::iter::once(&item.and_or.first).chain(rest) {
+            let command = &pipeline.commands[0];
+            let check = Checker {
+                text,
+                line: command.line,
+            };
+            check.command(command)?;
+            if pipeline.commands.len() > 1 {
+                return Err(check.feature("pipelines are", "|"));
+            }
+            if item.background {
+                return Err(check.feature("asynchronous lists are", "&"));
+            }
+        }
     }
     Ok(())
 }
@@ -186,10 +174,13 @@ mod tests {
             ("rm a > b", "redirection is not supported yet: `> b`"),
             ("cat <<E\na\nE", "redirection is not supported yet: `<<E`"),
             ("ls | wc", "pipelines are not supported yet: `|`"),
-            ("sleep 1 &", "lists are not supported yet: `&`"),
-            ("true; false", "lists are not supported yet: `;`"),
-            ("true && false", "lists are not supported yet: `&&`"),
-            ("! true", "`!` is not supported yet: `!`"),
+            ("sleep 1 &", "asynchronous lists are not supported yet: `&`"),
+            (
+                "a; b && c &",
+                "asynchronous lists are not supported yet: `&`",
+            ),
+            ("a; $b", "expansion is not supported yet: `$b`"),
+            ("a && b || ! $c", "expansion is not supported yet: `$c`"),
             ("(true)", "compound commands are not supported yet: `(`"),
             (
                 "until a; do b; done",
@@ -212,7 +203,14 @@ mod tests {
 
     #[test]
     fn accepts_what_can_run() {
-        for line in ["", "# it's a comment", "echo a;", "[ -d / ]", "ls '*' ]["] {
+        for line in [
+            "",
+            "# it's a comment",
+            "echo a;",
+            "a; ! b && c || d",
+            "[ -d / ]",
+            "ls '*' ][",
+        ] {
             assert_eq!(check(line), Ok(()), "{line}");
         }
     }
