@@ -201,6 +201,16 @@ fn path_is_searched_in_order() {
     assert_eq!(stdout(&output), "b\n");
 }
 
+#[test]
+fn finds_standard_commands_without_path() {
+    let output = run(hermish().env_clear(), "echo found\n");
+    assert_eq!(stdout(&output), "found\n");
+
+    // 空の PATH は、現在のディレクトリだけを探す。
+    let output = run(hermish().env("PATH", ""), "echo found\n");
+    assert_eq!(output.status.code(), Some(127));
+}
+
 /// 他人だけが実行できるファイルは、自分には実行できない。
 #[test]
 fn path_search_skips_files_the_user_cannot_execute() {
