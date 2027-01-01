@@ -7,7 +7,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
-use crate::exec::describe;
+use crate::message::describe;
 use crate::shell::Shell;
 
 /// コマンドのあと、シェルを続けるか終えるか。

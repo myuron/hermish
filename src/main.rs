@@ -6,6 +6,7 @@ mod expand;
 mod input;
 mod message;
 mod process;
+mod search;
 mod shell;
 mod signals;
 mod support;

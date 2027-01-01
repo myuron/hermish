@@ -106,8 +106,11 @@ cargo test --locked
 | `src/support.rs` | まだ実行できないコマンドを、実行の前に断る |
 | `src/expand.rs` | 構文木の語を、コマンドに渡す文字列にする |
 | `src/builtins.rs` | 組み込みコマンド |
-| `src/exec.rs` | 外部コマンドを探して実行する |
+| `src/exec.rs` | 外部コマンドを実行する |
+| `src/search.rs` | 外部コマンドのファイルを探す |
+| `src/process.rs` | 子プロセスを作り、待つ |
 | `src/shell.rs` | シェルの状態と、全体のループ |
-| `src/signals.rs` | 対話のときのシグナル処理 |
+| `src/signals.rs` | シグナルの処理 |
+| `src/message.rs` | エラーなどのメッセージを出す |
 
 `src/syntax/` は端末にも実行にも依存しないライブラリで、構文ハイライトなどからも使えます。正しい入力、間違った入力、続きが要る入力の一覧が `tests/syntax/` にあります。
