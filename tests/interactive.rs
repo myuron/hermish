@@ -16,6 +16,8 @@ struct Session {
     child: Child,
     terminal: File,
     output: Receiver<Vec<u8>>,
+    /// 画面に出て、まだ `expect` が調べていない部分。
+    unseen: String,
 }
 
 impl Session {
@@ -53,6 +55,10 @@ impl Session {
         // SAFETY: fork と exec の間で呼ぶのは、非同期シグナル安全な関数だけ。
         unsafe {
             command.pre_exec(move || {
+                // テストを背景で動かすと、無視する設定が伝わり、Ctrl-C が効かない。
+                for signal in [libc::SIGINT, libc::SIGQUIT] {
+                    libc::signal(signal, libc::SIG_DFL);
+                }
                 prepare();
                 // Ctrl-C が届くように、この端末を制御端末にする。
                 if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
@@ -77,6 +83,7 @@ impl Session {
             child,
             terminal,
             output,
+            unseen: String::new(),
         }
     }
 
@@ -84,15 +91,18 @@ impl Session {
         self.terminal.write_all(keys.as_bytes()).unwrap();
     }
 
-    /// 画面に `expected` が出るまで待つ。
+    /// 画面に `expected` が出るまで待つ。その後ろに出たものは、次に調べる。
     fn expect(&mut self, expected: &str) {
         let deadline = Instant::now() + TIMEOUT;
-        let mut seen = String::new();
-        while !seen.contains(expected) {
+        loop {
+            if let Some(start) = self.unseen.find(expected) {
+                self.unseen.drain(..start + expected.len());
+                return;
+            }
             let left = deadline.saturating_duration_since(Instant::now());
             match self.output.recv_timeout(left) {
-                Ok(bytes) => seen.push_str(&String::from_utf8_lossy(&bytes)),
-                Err(_) => panic!("expected {expected:?}, got {seen:?}"),
+                Ok(bytes) => self.unseen.push_str(&String::from_utf8_lossy(&bytes)),
+                Err(_) => panic!("expected {expected:?}, got {:?}", self.unseen),
             }
         }
     }
