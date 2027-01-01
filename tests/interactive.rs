@@ -1,0 +1,171 @@
+//! 擬似端末の上で hermish を動かし、対話のときだけの動きを確かめる。
+
+use std::fs::File;
+use std::io::{Read, Write};
+use std::os::fd::{FromRawFd, OwnedFd};
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
+use std::{fs, ptr, thread};
+
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+struct Session {
+    child: Child,
+    terminal: File,
+    output: Receiver<Vec<u8>>,
+}
+
+impl Session {
+    fn start() -> Self {
+        Self::start_in(Path::new("."))
+    }
+
+    fn start_in(dir: &Path) -> Self {
+        let (mut master, mut slave) = (0, 0);
+        // SAFETY: 渡すポインタは有効で、使わない引数は NULL でよい。
+        let result = unsafe {
+            libc::openpty(
+                &mut master,
+                &mut slave,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        };
+        assert_eq!(result, 0);
+        // SAFETY: openpty が成功したので、どちらも自分が持つ有効な fd。
+        let (terminal, slave) = unsafe { (File::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
+
+        let mut command = Command::new(env!("CARGO_BIN_EXE_hermish"));
+        command
+            .current_dir(dir)
+            .stdin(Stdio::from(slave.try_clone().unwrap()))
+            .stdout(Stdio::from(slave.try_clone().unwrap()))
+            .stderr(Stdio::from(slave));
+        // SAFETY: fork と exec の間で呼ぶのは、非同期シグナル安全な関数だけ。
+        unsafe {
+            command.pre_exec(|| {
+                // Ctrl-C が届くように、この端末を制御端末にする。
+                if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let child = command.spawn().unwrap();
+
+        let mut reader = terminal.try_clone().unwrap();
+        let (sender, output) = mpsc::channel();
+        thread::spawn(move || {
+            let mut buffer = [0; 1024];
+            while let Ok(n @ 1..) = reader.read(&mut buffer) {
+                if sender.send(buffer[..n].to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+        Session {
+            child,
+            terminal,
+            output,
+        }
+    }
+
+    fn send(&mut self, keys: &str) {
+        self.terminal.write_all(keys.as_bytes()).unwrap();
+    }
+
+    /// 画面に `expected` が出るまで待つ。
+    fn expect(&mut self, expected: &str) {
+        let deadline = Instant::now() + TIMEOUT;
+        let mut seen = String::new();
+        while !seen.contains(expected) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.output.recv_timeout(left) {
+                Ok(bytes) => seen.push_str(&String::from_utf8_lossy(&bytes)),
+                Err(_) => panic!("expected {expected:?}, got {seen:?}"),
+            }
+        }
+    }
+
+    fn exit_code(mut self) -> Option<i32> {
+        let deadline = Instant::now() + TIMEOUT;
+        while Instant::now() < deadline {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                return status.code();
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the shell did not exit");
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn prompts_and_exits_on_ctrl_d() {
+    let mut shell = Session::start();
+    shell.expect("$ ");
+    shell.send("false\n");
+    shell.expect("\n$ ");
+    shell.send("\x04");
+    assert_eq!(shell.exit_code(), Some(1));
+}
+
+#[test]
+fn unsupported_syntax_does_not_end_the_session() {
+    let mut shell = Session::start();
+    shell.expect("$ ");
+    shell.send("echo $HOME\n");
+    shell.expect("not supported yet: `$`\r\n$ ");
+    shell.send("exit 3\n");
+    assert_eq!(shell.exit_code(), Some(3));
+}
+
+#[test]
+fn ctrl_c_discards_the_line_being_typed() {
+    let mut shell = Session::start();
+    shell.expect("$ ");
+    shell.send("exit 9\x03");
+    shell.expect("^C\r\n$ ");
+    shell.send("exit 4\n");
+    assert_eq!(shell.exit_code(), Some(4));
+}
+
+#[test]
+fn ctrl_c_stops_the_running_command_but_not_the_shell() {
+    let mut shell = Session::start();
+    shell.expect("$ ");
+    // `cat` が読み始めたとわかってから Ctrl-C を送る。
+    shell.send("cat\n");
+    shell.expect("cat\r\n");
+    shell.send("ready\n");
+    shell.expect("ready\r\nready\r\n");
+    shell.send("\x03");
+    shell.expect("^C\r\n$ ");
+    shell.send("exit\n");
+    assert_eq!(shell.exit_code(), Some(128 + libc::SIGINT));
+}
+
+#[test]
+fn pasted_lines_after_unsupported_syntax_are_discarded() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("paste");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("keep"), "").unwrap();
+
+    let mut shell = Session::start_in(&dir);
+    shell.expect("$ ");
+    shell.send("if false\nthen\nrm keep\nfi\n");
+    shell.expect("not supported yet: `if`\r\n$ ");
+    shell.send("exit 6\n");
+    assert_eq!(shell.exit_code(), Some(6));
+    assert!(dir.join("keep").exists());
+}
