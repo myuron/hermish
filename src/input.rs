@@ -1,18 +1,9 @@
 //! 標準入力から1行ずつ読む。
 
 use std::fs::File;
-use std::io::{self, ErrorKind, Read};
+use std::io::{self, Read};
 use std::os::fd::AsFd;
 use std::{mem, ptr};
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum Input {
-    /// 改行を除いた1行。
-    Line(Vec<u8>),
-    /// 入力中に Ctrl-C が押された。
-    Interrupted,
-    Eof,
-}
 
 pub struct LineReader<R> {
     source: R,
@@ -32,17 +23,17 @@ impl LineReader<File> {
 }
 
 impl<R: Read> LineReader<R> {
-    pub fn read_line(&mut self) -> io::Result<Input> {
-        let mut line = Vec::new();
+    /// 次の1行を、改行も含めて `line` の後ろに足す。入力が終わっていれば `false`。
+    pub fn read_line(&mut self, line: &mut Vec<u8>) -> io::Result<bool> {
+        let start = line.len();
         let mut byte = [0];
         loop {
-            match self.source.read(&mut byte) {
-                Ok(0) if line.is_empty() => return Ok(Input::Eof),
-                Ok(0) => return Ok(Input::Line(line)),
-                Ok(_) if byte[0] == b'\n' => return Ok(Input::Line(line)),
-                Ok(_) => line.push(byte[0]),
-                Err(err) if err.kind() == ErrorKind::Interrupted => return Ok(Input::Interrupted),
-                Err(err) => return Err(err),
+            if self.source.read(&mut byte)? == 0 {
+                return Ok(line.len() > start);
+            }
+            line.push(byte[0]);
+            if byte[0] == b'\n' {
+                return Ok(true);
             }
         }
     }
@@ -83,19 +74,20 @@ pub fn discard_typed_lines() {
 mod tests {
     use super::*;
 
-    fn line(text: &str) -> Input {
-        Input::Line(text.into())
-    }
-
     #[test]
     fn splits_lines_and_keeps_an_unterminated_last_line() {
         let mut reader = LineReader {
             source: &b"one\n\ntwo"[..],
         };
-        assert_eq!(reader.read_line().unwrap(), line("one"));
-        assert_eq!(reader.read_line().unwrap(), line(""));
-        assert_eq!(reader.read_line().unwrap(), line("two"));
-        assert_eq!(reader.read_line().unwrap(), Input::Eof);
+        let mut read = || {
+            let mut line = b"> ".to_vec();
+            let more = reader.read_line(&mut line).unwrap();
+            (more, String::from_utf8(line).unwrap())
+        };
+        assert_eq!(read(), (true, "> one\n".into()));
+        assert_eq!(read(), (true, "> \n".into()));
+        assert_eq!(read(), (true, "> two".into()));
+        assert_eq!(read(), (false, "> ".into()));
     }
 
     #[test]
@@ -104,7 +96,7 @@ mod tests {
         LineReader {
             source: &mut source,
         }
-        .read_line()
+        .read_line(&mut Vec::new())
         .unwrap();
         assert_eq!(source, b"rest\n");
     }

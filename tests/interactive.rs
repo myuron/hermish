@@ -125,9 +125,55 @@ fn unsupported_syntax_does_not_end_the_session() {
     let mut shell = Session::start();
     shell.expect("$ ");
     shell.send("echo $HOME\n");
-    shell.expect("not supported yet: `$`\r\n$ ");
+    shell.expect("not supported yet: `$HOME`\r\n$ ");
     shell.send("exit 3\n");
     assert_eq!(shell.exit_code(), Some(3));
+}
+
+#[test]
+fn prompts_for_the_rest_of_an_unfinished_command() {
+    let mut shell = Session::start();
+    shell.expect("$ ");
+    shell.send("echo 'a\n");
+    shell.expect("\n> ");
+    shell.send("b'\n");
+    shell.expect("\na\r\nb\r\n$ ");
+    shell.send("exit\n");
+    assert_eq!(shell.exit_code(), Some(0));
+}
+
+#[test]
+fn ctrl_c_discards_an_unfinished_command() {
+    let mut shell = Session::start();
+    shell.expect("$ ");
+    shell.send("exit 9 '\n");
+    shell.expect("\n> ");
+    shell.send("'\x03");
+    shell.expect("^C\r\n$ ");
+    shell.send("exit 4\n");
+    assert_eq!(shell.exit_code(), Some(4));
+}
+
+#[test]
+fn ctrl_d_ends_an_unfinished_command_but_not_the_shell() {
+    let mut shell = Session::start();
+    shell.expect("$ ");
+    shell.send("(\n");
+    shell.expect("\n> ");
+    shell.send("\x04");
+    shell.expect("unexpected end of input, expected a command\r\n$ ");
+    shell.send("exit 5\n");
+    assert_eq!(shell.exit_code(), Some(5));
+}
+
+#[test]
+fn a_syntax_error_does_not_end_the_session() {
+    let mut shell = Session::start();
+    shell.expect("$ ");
+    shell.send(")\n");
+    shell.expect("hermish: syntax error: unexpected `)`\r\n$ ");
+    shell.send("exit 6\n");
+    assert_eq!(shell.exit_code(), Some(6));
 }
 
 #[test]
@@ -153,6 +199,22 @@ fn ctrl_c_stops_the_running_command_but_not_the_shell() {
     shell.expect("^C\r\n$ ");
     shell.send("exit\n");
     assert_eq!(shell.exit_code(), Some(128 + libc::SIGINT));
+}
+
+/// `$((` が算術展開でないとわかるまでに、次の行まで読んでいる。
+#[test]
+fn lines_read_ahead_are_discarded_too() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("read_ahead");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("keep"), "").unwrap();
+
+    let mut shell = Session::start_in(&dir);
+    shell.expect("$ ");
+    shell.send("echo $((: '((' ) )\nrm keep\necho b) c\n");
+    shell.expect("expansion is not supported yet: `$((: '((' ) )`\r\n$ ");
+    shell.send("exit 7\n");
+    assert_eq!(shell.exit_code(), Some(7));
+    assert!(dir.join("keep").exists());
 }
 
 #[test]

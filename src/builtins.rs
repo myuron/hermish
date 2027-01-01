@@ -26,13 +26,15 @@ pub fn find(name: &OsStr) -> Option<Builtin> {
     }
 }
 
-/// まだ実装していない特殊組み込みか。
+/// POSIX にあるが、まだ実装していない組み込みか。
 ///
-/// `set -e` や `return` を「見つからないコマンド」として流すと、止まるはずの続きを
-/// 実行してしまうので、未対応の構文と同じように扱う。
-pub fn is_unsupported_special(name: &OsStr) -> bool {
+/// `set -e` や `umask 077` を「見つからないコマンド」として流すと、効かないまま続きを
+/// 実行してしまうので、未対応の構文と同じように扱う。`kill` のように、外部コマンドで
+/// 足りるものは含めない。
+pub fn is_unsupported(name: &OsStr) -> bool {
     matches!(
         name.as_bytes(),
+        // 特殊組み込み(XCU 2.15)。
         b"." | b":"
             | b"break"
             | b"continue"
@@ -46,6 +48,21 @@ pub fn is_unsupported_special(name: &OsStr) -> bool {
             | b"times"
             | b"trap"
             | b"unset"
+            // シェル自身の状態を読み書きする組み込み(XCU 1.7)。
+            | b"alias"
+            | b"bg"
+            | b"command"
+            | b"fc"
+            | b"fg"
+            | b"getopts"
+            | b"hash"
+            | b"jobs"
+            | b"read"
+            | b"type"
+            | b"ulimit"
+            | b"umask"
+            | b"unalias"
+            | b"wait"
     )
 }
 

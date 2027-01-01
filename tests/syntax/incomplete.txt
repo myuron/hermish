@@ -1,0 +1,89 @@
+## まだ続きがある入力。書き方は valid.txt と同じ。
+
+## リストとパイプライン
+a &&
+a ||
+a |
+a | b |
+## 複合コマンド
+(
+(a
+(a;
+((a)
+{
+{ a
+{ a }
+{ a; }}
+{ a;
+if
+if a
+if a then b;
+if a; then
+if a; then b
+if a; then b; else
+if a; then b; elif
+if a; then b; elif c
+while
+while a
+while a; do
+while a; do b;
+until a; do b
+for x
+for x in
+for x in a b
+for x in a; do
+for x in a; do b
+case a
+case a in
+case a in b) c
+case a in b) c;;
+case a in b)
+case a in (b|c) d; e
+case a in b) c;; d) e;;
+if a; then b; fi | while c; do
+## 関数定義
+f()
+f() {
+f() { a
+f() (
+f() for x in a; do b
+## 引用
+echo 'a
+echo "a
+echo "a⏎b
+echo $'a
+echo $'a\'
+echo "a\"
+## 展開
+echo ${
+echo ${a
+echo ${a-
+echo ${a-b
+echo "${a-b"
+echo ${a!
+echo $(
+echo $(a
+echo $(a⏎
+echo $(if a
+echo "$(a
+echo "$(a)
+echo $(a # b)
+echo `a
+echo `a \`
+echo $((
+echo $((1+2
+echo $((1+2)
+echo $((a) | b
+echo $((a; b)
+echo $((a); b
+## ヒアドキュメント
+cat <<E
+cat <<E⏎a
+cat <<E⏎a⏎ E
+cat <<E⏎a⏎E⏎x <<F
+cat <<-E⏎ a⏎ E
+cat <<"E"⏎a⏎"E"
+cat <<A <<B⏎a⏎A⏎b
+cat <<E⏎a\⏎E
+echo $(cat <<E⏎a⏎E)
+if a; then cat <<E⏎a⏎E
