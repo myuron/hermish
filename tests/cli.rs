@@ -3,6 +3,7 @@
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -122,6 +123,22 @@ fn goes_on_when_an_error_cannot_be_written() {
     let output = child.wait_with_output().unwrap();
     assert_eq!(stdout(&output), "still here\n");
     assert_eq!(output.status.code(), Some(0));
+}
+
+/// `/dev/null` などにつなぐと、出力が消えたことに誰も気づけない。
+#[test]
+fn commands_get_a_closed_descriptor_as_it_is() {
+    let mut command = hermish();
+    // SAFETY: fork と exec の間で呼ぶのは、非同期シグナル安全な関数だけ。
+    unsafe {
+        command.pre_exec(|| {
+            libc::close(libc::STDOUT_FILENO);
+            Ok(())
+        });
+    }
+    let output = run(&mut command, "echo lost\n");
+    assert_ne!(output.status.code(), Some(0));
+    assert_ne!(stderr(&output), "");
 }
 
 #[test]
