@@ -4,42 +4,37 @@ use std::ffi::{OsStr, OsString};
 use std::io::{self, ErrorKind};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
-use std::process::{self, ExitStatus};
 
 use crate::command::Command;
+use crate::process::{self, Ended, Image};
 use crate::shell::Shell;
 
 const NOT_EXECUTABLE: u8 = 126;
 const NOT_FOUND: u8 = 127;
 
-/// コマンドを実行し、終了ステータスを返す。
-pub fn run(shell: &Shell, command: &Command) -> u8 {
-    let name = command.name.display();
+/// コマンドを実行し、終わり方を返す。
+pub fn run(shell: &Shell, command: Command) -> Ended {
+    let name = command.name.clone();
+    let name = name.display();
     let path = shell.env.get(OsStr::new("PATH"));
     let Some(program) = find_program(&command.name, path) else {
         shell.error(format_args!("{name}: command not found"));
-        return NOT_FOUND;
+        return Ended::Exited(NOT_FOUND);
     };
 
-    let result = process::Command::new(program)
-        .arg0(&command.name)
-        .args(&command.args)
-        .env_clear()
-        .envs(&shell.env)
-        .status();
-    match result {
-        Ok(status) => exit_code(status),
-        Err(err) => {
-            shell.error(format_args!("{name}: {}", describe(&err)));
-            if err.kind() == ErrorKind::NotFound {
-                NOT_FOUND
-            } else {
-                NOT_EXECUTABLE
-            }
-        }
-    }
+    let mut args = command.args;
+    args.insert(0, command.name);
+    let result = Image::new(program, args, &shell.env)
+        .and_then(|image| image.spawn())
+        .and_then(process::wait);
+    result.unwrap_or_else(|err| {
+        shell.error(format_args!("{name}: {}", describe(&err)));
+        Ended::Exited(match err.kind() {
+            ErrorKind::NotFound => NOT_FOUND,
+            _ => NOT_EXECUTABLE,
+        })
+    })
 }
 
 /// `/` を含む名前はそのまま使い、含まなければ PATH から探す。
@@ -71,15 +66,6 @@ fn find_program(name: &OsStr, path: Option<&OsString>) -> Option<PathBuf> {
         not_executable.get_or_insert(candidate);
     }
     not_executable
-}
-
-/// シグナルで終わったコマンドは、128 にシグナル番号を足した値にする。
-fn exit_code(status: ExitStatus) -> u8 {
-    match (status.code(), status.signal()) {
-        (Some(code), _) => code as u8,
-        (None, Some(signal)) => 128 + signal as u8,
-        (None, None) => 1,
-    }
 }
 
 /// Rust が付ける「(os error 2)」を除いたエラーの説明。

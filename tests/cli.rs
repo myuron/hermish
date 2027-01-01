@@ -125,6 +125,25 @@ fn goes_on_when_an_error_cannot_be_written() {
     assert_eq!(output.status.code(), Some(0));
 }
 
+/// 親から受け継いだシグナルの設定は、そのまま渡す(XCU 2.11)。
+#[test]
+fn commands_inherit_ignored_signals() {
+    let dir = temp_dir("inherited_signals");
+    write_script(&dir.join("pipe"), "#!/bin/sh\nkill -PIPE $$\necho alive\n");
+    for (action, expected) in [(libc::SIG_IGN, "alive\n"), (libc::SIG_DFL, "")] {
+        let mut command = hermish();
+        command.current_dir(&dir);
+        // SAFETY: fork と exec の間で呼ぶのは、非同期シグナル安全な関数だけ。
+        unsafe {
+            command.pre_exec(move || {
+                libc::signal(libc::SIGPIPE, action);
+                Ok(())
+            });
+        }
+        assert_eq!(stdout(&run(&mut command, "./pipe\n")), expected);
+    }
+}
+
 /// `/dev/null` などにつなぐと、出力が消えたことに誰も気づけない。
 #[test]
 fn commands_get_a_closed_descriptor_as_it_is() {

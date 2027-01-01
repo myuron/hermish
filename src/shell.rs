@@ -14,6 +14,7 @@ use crate::command;
 use crate::exec;
 use crate::input::{self, LineReader};
 use crate::message;
+use crate::process::Ended;
 use crate::signals;
 
 pub struct Shell {
@@ -116,8 +117,9 @@ impl Shell {
             return Err(format!("{}: not supported yet", command.name.display()));
         }
 
-        self.last_status = exec::run(self, &command);
-        if self.interactive && self.last_status == 128 + libc::SIGINT as u8 {
+        let ended = exec::run(self, command);
+        self.last_status = ended.status();
+        if self.interactive && ended == Ended::Signaled(libc::SIGINT) {
             message::write("\n");
         }
         Ok(Flow::Continue)

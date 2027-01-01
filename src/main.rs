@@ -5,6 +5,7 @@ mod command;
 mod exec;
 mod input;
 mod message;
+mod process;
 mod shell;
 mod signals;
 
