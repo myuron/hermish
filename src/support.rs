@@ -118,7 +118,7 @@ impl Checker<'_> {
                 PartKind::Parameter(_)
                 | PartKind::Command(_)
                 | PartKind::Arithmetic(_)
-                | PartKind::BadSubstitution => {
+                | PartKind::BadSubstitution(_) => {
                     return Err(self.feature("expansion is", &self.source(part.span)));
                 }
             }

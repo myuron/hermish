@@ -36,7 +36,7 @@ fn append(parts: &[WordPart], value: &mut Vec<u8>) {
             | PartKind::Parameter(_)
             | PartKind::Command(_)
             | PartKind::Arithmetic(_)
-            | PartKind::BadSubstitution => unreachable!("support::check() rejects expansions"),
+            | PartKind::BadSubstitution(_) => unreachable!("support::check() rejects expansions"),
         }
     }
 }

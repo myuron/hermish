@@ -126,7 +126,7 @@ fn part(part: &WordPart) -> String {
         PartKind::Parameter(expansion) => parameter(expansion),
         PartKind::Command(list) => format!("$({})", render(list)),
         PartKind::Arithmetic(inner) => format!("$(({}))", parts(inner)),
-        PartKind::BadSubstitution => "${bad}".into(),
+        PartKind::BadSubstitution(source) => format!("<bad {}>", text(source)),
     }
 }
 

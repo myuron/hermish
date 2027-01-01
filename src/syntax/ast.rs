@@ -228,8 +228,8 @@ pub enum PartKind {
     /// `${x!}` のように、規格にない形の `${...}`。
     ///
     /// 実行されない枝に書いてあるだけなら問題ないので、構文エラーではなく、展開する
-    /// ときのエラーにする。
-    BadSubstitution,
+    /// ときのエラーにする。中身は、エラーに出すための、元の文字列。
+    BadSubstitution(Vec<u8>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
