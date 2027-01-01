@@ -1,13 +1,14 @@
 #![cfg_attr(not(test), no_main)]
 
 mod builtins;
-mod command;
 mod exec;
+mod expand;
 mod input;
 mod message;
 mod process;
 mod shell;
 mod signals;
+mod support;
 
 use std::ffi::{CStr, OsStr, c_char, c_int};
 use std::os::unix::ffi::OsStrExt;

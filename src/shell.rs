@@ -6,16 +6,17 @@ use std::fmt::Display;
 use std::fs::File;
 use std::io::{self, IsTerminal};
 
-use hermish::syntax::ast::List;
+use hermish::syntax::ast::{CommandKind, List};
 use hermish::syntax::{ErrorKind, Parser, Source};
 
 use crate::builtins::{self, Flow};
-use crate::command;
 use crate::exec;
+use crate::expand;
 use crate::input::{self, LineReader};
 use crate::message;
 use crate::process::Ended;
 use crate::signals;
+use crate::support;
 
 pub struct Shell {
     /// 子プロセスに渡す環境変数。
@@ -63,16 +64,19 @@ impl Shell {
         let mut parser = Parser::from_source(&mut input);
         loop {
             match parser.next_command() {
-                Ok(Some(list)) => match self.run_list(&list, parser.text()) {
-                    Ok(Flow::Continue) => {}
-                    Ok(Flow::Exit(status)) => return status,
-                    Err(message) => {
-                        if let Flow::Exit(status) = self.reject(message) {
-                            return status;
+                Ok(Some(list)) => {
+                    let flow = match support::check(&list, parser.text()) {
+                        Ok(()) => self.run_list(&list),
+                        Err(err) => {
+                            parser.discard_rest();
+                            self.line = err.line;
+                            self.reject(err)
                         }
-                        parser.discard_rest();
+                    };
+                    if let Flow::Exit(status) = flow {
+                        return status;
                     }
-                },
+                }
                 Ok(None) => {
                     if self.interactive {
                         message::write("\n");
@@ -103,27 +107,27 @@ impl Shell {
         }
     }
 
-    /// 実行する。まだ実行できないコマンドなら、何もせずに、その理由を返す。
-    fn run_list(&mut self, list: &List, text: &[u8]) -> Result<Flow, String> {
-        if let Some(item) = list.items.first() {
-            self.line = item.and_or.first.commands[0].line;
-        }
-        let Some(command) = command::from_list(list, text).map_err(|err| err.to_string())? else {
-            return Ok(Flow::Continue);
+    /// `support::check` を通ったコマンドを実行する。
+    fn run_list(&mut self, list: &List) -> Flow {
+        let Some(item) = list.items.first() else {
+            return Flow::Continue;
         };
-        if let Some(builtin) = builtins::find(&command.name) {
-            return Ok(builtin(self, &command.args));
-        }
-        if builtins::is_unsupported(&command.name) {
-            return Err(format!("{}: not supported yet", command.name.display()));
-        }
+        let command = &item.and_or.first.commands[0];
+        let CommandKind::Simple(simple) = &command.kind else {
+            unreachable!("support::check() rejects other commands");
+        };
+        self.line = command.line;
 
-        let ended = exec::run(self, command);
+        let words = expand::words(&simple.words);
+        if let Some(builtin) = builtins::find(&words[0]) {
+            return builtin(self, &words[1..]);
+        }
+        let ended = exec::run(self, words);
         self.last_status = ended.status();
         if self.interactive && ended == Ended::Signaled(libc::SIGINT) {
             message::write("\n");
         }
-        Ok(Flow::Continue)
+        Flow::Continue
     }
 
     /// エラーを出す。対話でなければ、どこで起きたかがわかるように、行番号を付ける。

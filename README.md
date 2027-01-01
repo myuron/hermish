@@ -103,7 +103,8 @@ cargo test --locked
 | --- | --- |
 | `src/input.rs` | 標準入力から1行読む |
 | `src/syntax/` | 構文木にする。足りなければ続きの行を読む |
-| `src/command.rs` | 構文木から、今実行できるコマンドを取り出す |
+| `src/support.rs` | まだ実行できないコマンドを、実行の前に断る |
+| `src/expand.rs` | 構文木の語を、コマンドに渡す文字列にする |
 | `src/builtins.rs` | 組み込みコマンド |
 | `src/exec.rs` | 外部コマンドを探して実行する |
 | `src/shell.rs` | シェルの状態と、全体のループ |
