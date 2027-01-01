@@ -3,6 +3,7 @@
 mod common;
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::process::Command;
 
@@ -28,6 +29,26 @@ fn opens_files_for_commands() {
     ] {
         assert_eq!(run_in(&dir, script), ("".into(), "".into(), 0), "{script}");
         assert_eq!(fs::read_to_string(dir.join("f")).unwrap(), file, "{script}");
+    }
+}
+
+/// 新しいファイルの権限は 0666 で、umask の分だけ減る(XCU 1.1.1.4)。
+#[test]
+fn the_umask_decides_the_mode_of_new_files() {
+    let dir = temp_dir("redirect_umask");
+    let mut command = hermish();
+    command.current_dir(&dir);
+    // SAFETY: fork と exec の間で呼ぶのは、非同期シグナル安全な関数だけ。
+    unsafe {
+        command.pre_exec(|| {
+            libc::umask(0o027);
+            Ok(())
+        });
+    }
+    run(&mut command, ">a >>b >|c <>d\n");
+    for name in ["a", "b", "c", "d"] {
+        let mode = fs::metadata(dir.join(name)).unwrap().permissions().mode();
+        assert_eq!(mode & 0o7777, 0o640, "{name}");
     }
 }
 

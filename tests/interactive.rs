@@ -308,6 +308,24 @@ fn an_interrupt_that_the_command_handled_does_not_stop_the_list() {
     assert_eq!(shell.exit_code(), Some(7));
 }
 
+/// パイプラインが処理した Ctrl-C を、次のコマンドへのものと取り違えない。
+#[test]
+fn an_interrupt_that_a_pipeline_handled_does_not_stop_the_next_command() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("handled_interrupt");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+
+    let mut shell = Session::start_in(&dir);
+    shell.expect("$ ");
+    // 右側が処理できるようになるのを待ってから、全員に送る。
+    shell.send(
+        "sh -c 'trap : INT; until test -e ready; do sleep 0.01; done; kill -INT 0' | \
+         sh -c 'trap : INT; : >ready; read x'; sh -c 'echo ne\"\"xt'; exit 7\n",
+    );
+    shell.expect("\nnext\r\n");
+    assert_eq!(shell.exit_code(), Some(7));
+}
+
 /// シェル自身が開いても、`fork` した子プロセスが開いても、同じように止まる。
 #[test]
 fn ctrl_c_stops_waiting_for_a_named_pipe() {
