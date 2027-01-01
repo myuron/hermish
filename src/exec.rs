@@ -8,7 +8,7 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{self, ExitStatus};
 
-use crate::parse::Command;
+use crate::command::Command;
 use crate::shell::Shell;
 
 const NOT_EXECUTABLE: u8 = 126;

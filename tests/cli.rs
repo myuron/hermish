@@ -140,7 +140,7 @@ fn unsupported_syntax_stops_a_script_before_it_runs_anything_wrong() {
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(
         stderr(&output),
-        "hermish: redirection is not supported yet: `>`\n"
+        "hermish: redirection is not supported yet: `> keep`\n"
     );
     assert_eq!(stdout(&output), "");
     assert!(dir.join("keep").exists());
@@ -161,6 +161,14 @@ fn unsupported_constructs_run_none_of_their_lines() {
         "HOME=/\nrm keep\n",
         "set -e\nfalse\nrm keep\n",
         "return\nrm keep\n",
+        "umask 077\nrm keep\n",
+        "alias a=b\nrm keep\n",
+        "rm keep; if false; then a; fi\n",
+        "rm keep; rm keep\n",
+        "false && rm keep\n",
+        "f() {\nrm keep\n}\n",
+        "cat <<E\na\nE\nrm keep\n",
+        "echo $(rm keep)\nrm keep\n",
     ] {
         fs::write(dir.join("keep"), "").unwrap();
         let output = run(hermish().current_dir(&dir), script);
@@ -168,6 +176,56 @@ fn unsupported_constructs_run_none_of_their_lines() {
         assert_eq!(output.status.code(), Some(2), "{script}");
         assert!(stderr(&output).contains("not supported yet"), "{script}");
     }
+}
+
+#[test]
+fn syntax_errors_stop_a_script_with_the_line_number() {
+    let dir = temp_dir("syntax_error");
+    for (script, message) in [
+        (
+            "echo one\n\n)\nrm keep\n",
+            "line 3: syntax error: unexpected `)`",
+        ),
+        (
+            "echo one\nif false\nthen\nrm keep\n",
+            "line 2: syntax error: unexpected end of input, expected `fi`",
+        ),
+        (
+            "echo one\n[[ a ]]\nrm keep\n",
+            "line 2: `[[` is not supported yet",
+        ),
+    ] {
+        fs::write(dir.join("keep"), "").unwrap();
+        let output = run(hermish().current_dir(&dir), script);
+        assert_eq!(stderr(&output), format!("hermish: {message}\n"));
+        assert_eq!(stdout(&output), "one\n", "{script}");
+        assert_eq!(output.status.code(), Some(2), "{script}");
+        assert!(dir.join("keep").exists(), "ran rm: {script}");
+    }
+}
+
+#[test]
+fn quoted_words_are_passed_as_written() {
+    let output = run(
+        &mut hermish(),
+        "printf '<%s>' 'a  b' \"c 'd'\" e\\ f '' '*' $'\\t' 'g\nh' i\\\nj\n",
+    );
+    assert_eq!(stderr(&output), "");
+    assert_eq!(stdout(&output), "<a  b><c 'd'><e f><><*><\t><g\nh><ij>");
+}
+
+#[test]
+fn quoting_a_name_still_finds_the_command() {
+    let output = run(&mut hermish(), "'cd' /\n\\/bin/pwd\n\"exit\" 3\n");
+    assert_eq!(stdout(&output), "/\n");
+    assert_eq!(output.status.code(), Some(3));
+
+    // 引用すると予約語ではなくなるので、普通のコマンドとして探す。
+    let output = run(&mut hermish(), "'if'\n''\n");
+    assert_eq!(
+        stderr(&output),
+        "hermish: if: command not found\nhermish: : command not found\n"
+    );
 }
 
 #[test]

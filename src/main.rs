@@ -1,7 +1,7 @@
 mod builtins;
+mod command;
 mod exec;
 mod input;
-mod parse;
 mod shell;
 mod signals;
 

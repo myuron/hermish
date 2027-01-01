@@ -1,0 +1,228 @@
+## 正しい入力。1行に1件で、`⏎` は改行を表す。`## ` で始まる行は見出し。
+
+## リストとパイプライン
+echo a
+echo a; echo b &
+a && b || c
+a &&⏎b
+a ||⏎⏎# c⏎b
+a |⏎ b
+a | b | c
+! a
+! a | b
+a && ! b
+a&b
+a&&b||c;d
+a|b
+a;b
+a⏎b
+a &⏎b
+## 単純コマンド
+a=1
+a=1 b=2 c
+a=1 >b c=2 d e=3
+a= b
+1a=b
+a+=b
+a b=c
+export a=b
+a=~ b=~/c:~d
+a: b
+[ a = b ] && c
+time a
+echo {a,b}
+echo *.c [a-z] ?
+echo ~ ~a ~/b
+## 予約語は、コマンドの先頭でだけ働く
+echo if then else elif fi do done case esac while until for in { } !
+echo }
+"if" a
+\if a
+i"f" a
+'{' a
+{a
+!a
+iffy
+if\⏎fy a
+if=1
+## リダイレクト
+a >b <c 2>d >>e <>f >|g <&3 >&4 2>&- <&-
+>a
+>a >b
+>a b >c d
+2>a
+2 >a
+a 2>b
+a "2">b
+a 2\⏎>b
+a 99999999999>b
+a<b>c
+a<b&c>d
+## 複合コマンド
+{ a; }
+{ a⏎}
+{ { a; } }
+{ (a) }
+{ a & }
+(a)
+(a; b)
+(a;)
+(a⏎b)
+( (a) )
+((a); b)
+((a) | b)
+(a) >b 2>&1
+{ a; } >b <c
+{ a; } | b
+if a; then b; fi
+if a⏎then b⏎fi
+if a; then b; elif c; then d; elif e; then f; else g; fi
+if a; b; then c; d; fi
+if (a) then b; fi
+if { a; } then b; fi
+if ! a; then b; fi
+if a; then b; fi >c
+if a; then b; fi | c
+if if a; then b; fi then c; fi
+while a; do b; done
+until a; do b; done
+while a⏎do b⏎done
+while a; do b; done <c &
+for x do a; done
+for x; do a; done
+for x⏎do a; done
+for x;⏎do a; done
+for x in a b; do c; done
+for x in a b⏎do c; done
+for x in; do a; done
+for x⏎in a b; do c; done
+for x⏎⏎# c⏎in a; do b; done
+for if in a; do b; done
+for in in in; do a; done
+for x in do; do a; done
+for x in $a "b c" *; do d; done
+case a in esac
+case a in⏎esac
+case a⏎in⏎b) c;;⏎esac
+case a in b) c;; esac
+case a in b) c; esac
+case a in b) c⏎esac
+case a in b) ;; esac
+case a in b) esac
+case a in b) c;; d) e;; esac
+case a in (b) c;; (d|e) f;; esac
+case a in b|esac) c;; esac
+case a in (esac) b;; esac
+case a in if) c;; esac
+case in in in) in2;; esac
+case a in b) c;& d) e;; esac
+case a in b) c;& esac
+case a in b);& c) d;; esac
+case $a in "$b"*|[c-d]) e;; esac
+case a in b) c & ;; esac
+case a in b) c;; esac >d
+## 関数定義
+f() { a; }
+f () { a; }
+f ( ) { a; }
+f()⏎{ a; }
+f()⏎⏎# c⏎{ a; }
+f() (a)
+f() { a; } >b
+f() if a; then b; fi
+f() for x in a; do b; done
+f() { a; }; g
+f() { g() { a; }; }
+f() { a; } | b
+f() { a; } && b
+## 引用
+echo 'a b' "c d" \e
+echo "a 'b' c" 'a "b" c'
+echo "a\"b" "a\\" "a\$b" "a\`b" "\a"
+echo "a⏎b" 'a⏎b'
+echo '' ""
+echo $'a\'b' $'\x41\101\n' a$'b'c
+echo "$'a'"
+echo 'a\'
+echo \" \' \; \& \| \( \) \< \> \} \# \$a \`
+## 変数の展開
+echo $a ${a} $1 $10 ${10} ${01} $@ $* $# $? $- $$ $! $0
+echo $ $= "$" "$ a" a$
+echo ${a-b} ${a:-b} ${a=b} ${a:=b} ${a?b} ${a:?b} ${a+b} ${a:+b}
+echo ${a%b} ${a%%b} ${a#b} ${a##b} ${#a} ${#} ${##} ${#?} ${#-} ${#$}
+echo ${#-a} ${##a} ${#%a} ${#:-a}
+echo ${a-} ${a:-} ${a%} ${a#}
+echo ${a-b c} ${a-'}'} ${a-"}"} ${a-\}} ${a-${b-c}}
+echo "${a-b c}" "${a-'b}" "${a-\}}" "${a#'}'}" "${a%"}"}"
+echo ${a-|&;<>()} ${a-#b} ${a-$(b)} ${a-`b`}
+echo ${a-b⏎c}
+echo ${a-~/b}
+## 規格にない展開は、実行するまでエラーにしない
+if a; then echo ${a!}; fi
+if a; then echo ${a/b/c}; fi
+if a; then echo ${}; fi
+## コマンド置換
+echo $(a) $(a; b) $() $( )
+echo $(a b⏎c)
+echo $(a # b)⏎)
+echo $(⏎a⏎⏎b⏎)
+echo $(case a in b) c;; esac)
+echo $(case a in (b) c;; esac)
+echo $(echo ")" ')' \))
+echo $(if a; then b; fi)
+echo $( (a) )
+echo $(>a)
+echo "$(a "b" 'c')" "$(echo ")")"
+echo $(echo $(echo $(a)))
+echo `a` `a; b` ` `
+echo `echo \`b\`` "`echo \"a\"`" `a⏎b`
+echo `a \\`
+echo "`a 'b'`"
+## 算術展開
+echo $((1+2)) $((a)) $(( (1+2)*3 )) $(($a+${b})) $((`a`)) $(($(a)+1))
+echo $((1+(2))) "$((1))"
+echo $((1⏎+2))
+echo $((a <<2))
+echo $(( $((1)) ))
+## `$((` は、算術展開として読めなければコマンド置換になる
+echo $((a) )
+echo $((a); b)
+echo $((a; b) | c)
+echo $((a)⏎)
+## 行の継続とコメント
+echo a\⏎b
+echo a \⏎ b
+i\⏎f a; then b; fi
+a &\⏎& b
+a <\⏎<E⏎b⏎E
+a $\⏎a ${\⏎a\⏎} $\⏎(a) $(\⏎(1))
+# comment
+echo a # b ' c
+echo a#b '#'
+#
+#a\⏎b
+## ヒアドキュメント
+cat <<E⏎a⏎E
+cat <<E⏎E
+cat <<E⏎a⏎E⏎b
+cat <<E; echo⏎a⏎E
+cat <<E | b⏎$a $(b) `c` ${d-e} "x' $((1))⏎E
+cat <<-E⏎	a⏎	E
+cat <<-E⏎	a⏎		E⏎b
+cat <<'E'⏎$( ` ${⏎E
+cat <<"E F"⏎a⏎E F
+cat <<\E⏎$(⏎E
+cat <<E\⏎F⏎a⏎EF
+cat <<A <<B⏎a⏎A⏎b⏎B
+cat <<E &&⏎a⏎E⏎b
+if a; then cat <<E; fi⏎a⏎E
+if a⏎then cat <<E⏎a⏎E⏎fi
+{ cat <<E; } | b⏎a⏎E
+(cat <<E)⏎a⏎E
+echo $(cat <<E⏎a⏎E⏎)
+cat <<$x⏎a⏎$x
+cat <<E⏎a\⏎E⏎E
+cat <<E⏎\$(⏎\`⏎\${⏎E
+cat 3<<E⏎a⏎E
+cat <<E⏎${a-⏎b}⏎E
+while a; do b; done <<E⏎a⏎E

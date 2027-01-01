@@ -1,0 +1,119 @@
+## 続きに何が来ても正しくならない入力。書き方は valid.txt と同じ。
+
+## リストとパイプライン
+;
+&
+| a
+&& a
+a ; ; b
+a;;b
+a & ; b
+a & & b
+a && && b
+a && ; b
+a | | b
+a | ; b
+a | ! b
+! ! a
+!
+! ; a
+;;
+## 予約語
+then
+else
+elif
+fi
+do
+done
+esac
+}
+in
+## 複合コマンド
+()
+( )
+(;)
+{ }
+{ ; }
+(a) b
+(a)(b)
+(a⏎;)
+)
+a)
+(a))
+{ a; } b
+{ a; } a=1
+if; then b; fi
+if a; then; fi
+if a; then b; else; fi
+if a; fi
+if a then b; fi
+if a; then b; fi c
+if a; then b; done
+if a; then b; else c; elif d; then e; fi
+while a; do done
+while a; b; done
+while; do a; done
+for
+for 1 in a; do b; done
+for a-b in a; do b; done
+for "x" in a; do b; done
+for $x in a; do b; done
+for x; in a; do b; done
+for x in a & do b; done
+for x in a; b; done
+for x in a b do c; done
+for x in a >b; do c; done
+for x y; do a; done
+case
+case a b) c;; esac
+case a in b c;; esac
+case a in ;; esac
+case a in esac) b;; esac
+case a in b) c;; ;; esac
+case a in |b) c;; esac
+case a in b|) c;; esac
+case a in () c;; esac
+case a; in b) c;; esac
+case a in b) ; esac
+## 関数定義
+f(a) { b; }
+f( { a; }
+f() a
+f() g() { a; }
+f() { a; } b
+a-b() { c; }
+"f"() { a; }
+$f() { a; }
+if() { a; }
+x=1 f() { a; }
+f g() { a; }
+>a f() { b; }
+## リダイレクト
+a >
+a > >b
+a > ;
+a < &
+a <<
+a << ;
+a 2>3>
+a=(1)
+echo a=(b)
+## 展開
+echo $(a;;)
+echo $(a; ;)
+echo $(;)
+echo $(&)
+echo $(if; then a; fi)
+echo $(if a)
+echo $((a) b)
+echo `if a`
+echo `a;;`
+echo `)`
+echo `'`
+echo `$(`
+echo $((1)))
+## ヒアドキュメント
+cat <<E⏎$(⏎E
+cat <<E⏎${⏎E
+cat <<E⏎`⏎E
+cat <<E⏎$(a;;)⏎E
