@@ -111,7 +111,7 @@ impl Parser<'_> {
             };
             return Ok(Word { parts, span });
         }
-        let parts = self.parse_inner(body, origin, |inner| {
+        let parts = self.parse_inner(body, start, origin, |inner| {
             let parts = inner.parts(Context::HereDoc, 0)?;
             // 本文の中の `$(cat <<E)` には、続きの行がない。
             match inner.here_docs.first() {

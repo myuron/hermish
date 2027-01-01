@@ -436,6 +436,26 @@ fn positions_inside_a_here_document_skip_the_removed_tabs() {
     assert_eq!(&text[start as usize..end as usize], "\tb\n\t\t$(c d)\n");
 }
 
+/// 行番号は構文木が持つので、次のコマンドを読んだあとも変わらない。
+#[test]
+fn commands_remember_their_line() {
+    let text = include_str!("syntax/lines.sh");
+    let mut lines = Lines::new(text);
+    for parser in [Parser::new(text), Parser::from_source(&mut lines)] {
+        let lists = parse_all(parser).unwrap();
+        let commands: Vec<_> = lists.iter().flat_map(render::commands_with_lines).collect();
+        for (name, line) in &commands {
+            if let Some(expected) = name.strip_prefix('l') {
+                assert_eq!(expected, line.to_string(), "{commands:?}");
+            }
+        }
+        for command in [("f", 11), ("if", 13), ("(", 16), ("l25", 25)] {
+            let command = (command.0.to_owned(), command.1);
+            assert!(commands.contains(&command), "{command:?}: {commands:?}");
+        }
+    }
+}
+
 #[test]
 fn errors_say_what_and_where() {
     for (text, line, message) in [
