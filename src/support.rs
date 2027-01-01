@@ -131,7 +131,7 @@ impl Checker<'_> {
     fn parts(&self, parts: &[WordPart], files: bool) -> Result<(), Unsupported> {
         for part in parts {
             match &part.kind {
-                PartKind::Literal(_) | PartKind::Quoted(_) => {}
+                PartKind::Literal(_) | PartKind::Quoted(_) | PartKind::Tilde(_) => {}
                 // 使わない枝にあるだけなら問題ないので、展開するときのエラーにする。
                 PartKind::BadSubstitution(source) if !runs_commands(source) => {}
                 PartKind::Parameter(expansion) => match &expansion.op {
@@ -140,9 +140,6 @@ impl Checker<'_> {
                     ParameterOp::Remove { pattern, .. } => self.word(pattern, false)?,
                 },
                 PartKind::DoubleQuoted(inner) => self.parts(inner, false)?,
-                PartKind::Tilde(_) => {
-                    return Err(self.feature("tilde expansion is", &self.source(part.span)));
-                }
                 PartKind::Command(_) | PartKind::Arithmetic(_) | PartKind::BadSubstitution(_) => {
                     return Err(self.feature("expansion is", &self.source(part.span)));
                 }
@@ -246,14 +243,12 @@ mod tests {
             ),
             ("f() { a; }", "functions are not supported yet: `f`"),
             ("a=b$(c)", "expansion is not supported yet: `$(c)`"),
-            ("a=b:~/c d", "tilde expansion is not supported yet: `~`"),
             ("rm *.o", "pathname expansion is not supported yet: `*.o`"),
             ("ls 'a'?", "pathname expansion is not supported yet: `'a'?`"),
             (
                 "ls [a'b']",
                 "pathname expansion is not supported yet: `[a'b']`",
             ),
-            ("ls ~/a", "tilde expansion is not supported yet: `~`"),
             ("'e'val a", "eval: not supported yet"),
             ("s'et' -e", "options of `set` are not supported yet: `-e`"),
             ("set + a", "options of `set` are not supported yet: `+`"),
@@ -268,6 +263,7 @@ mod tests {
             "",
             "# it's a comment",
             "echo a;",
+            "a=~/b:~ ls ~c",
             "a; ! b && c || d | e",
             "[ -d / ]",
             "ls '*' ][",

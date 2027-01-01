@@ -17,6 +17,7 @@ use crate::message;
 use crate::pattern::Pattern;
 use crate::shell::Shell;
 use crate::split::{Fields, Separators};
+use crate::users;
 
 /// 展開の誤り。対話でないシェルは終わる(XCU 2.8.1)。
 #[derive(Debug)]
@@ -152,7 +153,7 @@ enum Style {
 }
 
 fn parts(shell: &mut Shell, parts: &[WordPart], style: Style, output: &mut Output) -> Result<()> {
-    for part in parts {
+    for (i, part) in parts.iter().enumerate() {
         match &part.kind {
             PartKind::Literal(text) => match style {
                 Style::Written => output.literal(text),
@@ -169,12 +170,38 @@ fn parts(shell: &mut Shell, parts: &[WordPart], style: Style, output: &mut Outpu
                 let source = message::name(OsStr::from_bytes(source));
                 return Err(Error(format!("{source}: bad substitution")));
             }
-            PartKind::Tilde(_) | PartKind::Command(_) | PartKind::Arithmetic(_) => {
+            PartKind::Tilde(user) => {
+                let next = parts.get(i + 1).map(|part| &part.kind);
+                let before_slash = matches!(next, Some(PartKind::Literal(text)) if text[0] == b'/');
+                tilde(shell, user, before_slash, output);
+            }
+            PartKind::Command(_) | PartKind::Arithmetic(_) => {
                 unreachable!("support::check() rejects these expansions")
             }
         }
     }
     Ok(())
+}
+
+/// チルダ展開(XCU 2.6.1)。`user` が空なら、HOME を使う。
+fn tilde(shell: &Shell, user: &[u8], before_slash: bool, output: &mut Output) {
+    let home = match user {
+        [] => shell.variables.get("HOME").map(OsStr::to_owned),
+        _ => users::home(user),
+    };
+    // 規格では決まっていない。dash と同じく、書いたままにする。
+    let Some(home) = home else {
+        output.literal(b"~");
+        output.literal(user);
+        return;
+    };
+    // `/` で終わる場所でも、`//a` にはしない。
+    let home = match home.as_bytes() {
+        [path @ .., b'/'] if before_slash => path,
+        path => path,
+    };
+    // 結果は引用されたものとして扱うので、単語分割もパス名展開もしない。
+    output.quoted(home);
 }
 
 /// パラメータの展開(XCU 2.6.2)。

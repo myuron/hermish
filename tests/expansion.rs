@@ -235,6 +235,50 @@ fn patterns_remove_a_prefix_or_a_suffix() {
 }
 
 #[test]
+fn a_tilde_is_a_home_directory() {
+    let dir = temp_dir("tilde");
+    for (script, expected) in [
+        (
+            "HOME='/a  *'; p ~ ~/b ~b/~ '~' \\~ \"~\" a~ ~\"b\"",
+            "</a  *></a  */b><~b/~><~><~><~><a~><~b>\n",
+        ),
+        (
+            "HOME=/a; x=~:~/b:c~:\"~\"; p $x; p a=~ ${n-~} ${n-a~} \"${n-~}\"",
+            "</a:/a/b:c~:~>\n<a=~></a><a~><~>\n",
+        ),
+        (
+            "HOME=/a/; p ~ ~/b; HOME=/; p ~ ~/b ~/; HOME=; p ~ ~/b",
+            "</a/></a/b>\n</></b></>\n<></b>\n",
+        ),
+        (
+            "unset HOME; p ~ ~/a ~no-such-user/a",
+            "<~><~/a><~no-such-user/a>\n",
+        ),
+        (
+            "x='~'; p $x; HOME=/a; p ${n=~} $n; x=/a/b; p ${x#~}",
+            "<~>\n</a></a>\n</b>\n",
+        ),
+        ("HOME=/a; cat <<E\n~ ${n-~}\nE", "~ ~\n"),
+    ] {
+        assert_eq!(output_of(script), expected, "{script}");
+    }
+    // どのシステムにもある利用者。場所はシステムによって違う。
+    let root = if cfg!(target_os = "macos") {
+        "/var/root"
+    } else {
+        "/root"
+    };
+    assert_eq!(
+        output_of("p ~root ~root/a"),
+        format!("<{root}><{root}/a>\n")
+    );
+
+    fs::create_dir(dir.join("sub")).unwrap();
+    let script = "HOME=$PWD/sub; echo a >~/f; cat sub/f";
+    assert_eq!(run_in(&dir, script), ("a\n".into(), "".into(), 0));
+}
+
+#[test]
 fn length_counts_characters() {
     check(&[
         (

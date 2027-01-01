@@ -17,6 +17,7 @@ mod shell;
 mod signals;
 mod split;
 mod support;
+mod users;
 mod variables;
 
 use std::ffi::{CStr, OsStr, c_char, c_int};
