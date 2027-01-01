@@ -12,6 +12,15 @@ extern "C" fn on_interrupt(_: libc::c_int) {
 
 extern "C" fn do_nothing(_: libc::c_int) {}
 
+/// 子プロセスを待てるようにする。
+///
+/// 親が SIGCHLD を無視していると、その設定を受け継ぐ。そのままでは、子プロセスが終わる
+/// とすぐに消え、終了ステータスを受け取れない。
+pub fn allow_waiting() {
+    // SAFETY: 既定の動作に戻すだけで、ハンドラは置かない。
+    unsafe { libc::signal(libc::SIGCHLD, libc::SIG_DFL) };
+}
+
 /// Ctrl-C などで、実行中のコマンドだけが止まり、シェルは残るようにする。
 ///
 /// `SIG_IGN` にすると子プロセスも無視するようになる。ハンドラなら exec のときに

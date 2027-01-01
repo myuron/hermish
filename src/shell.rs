@@ -45,6 +45,7 @@ impl Shell {
 
     /// EOF か `exit` まで実行し、シェル自身の終了ステータスを返す。
     pub fn run(&mut self) -> u8 {
+        signals::allow_waiting();
         let mut input = match LineReader::stdin() {
             Ok(reader) => StandardInput {
                 reader,

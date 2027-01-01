@@ -125,6 +125,21 @@ fn goes_on_when_an_error_cannot_be_written() {
     assert_eq!(output.status.code(), Some(0));
 }
 
+#[test]
+fn gets_the_status_even_when_started_with_sigchld_ignored() {
+    let mut command = hermish();
+    // SAFETY: fork と exec の間で呼ぶのは、非同期シグナル安全な関数だけ。
+    unsafe {
+        command.pre_exec(|| {
+            libc::signal(libc::SIGCHLD, libc::SIG_IGN);
+            Ok(())
+        });
+    }
+    let output = run(&mut command, "false\n");
+    assert_eq!(stderr(&output), "");
+    assert_eq!(output.status.code(), Some(1));
+}
+
 /// 親から受け継いだシグナルの設定は、そのまま渡す(XCU 2.11)。
 #[test]
 fn commands_inherit_ignored_signals() {
