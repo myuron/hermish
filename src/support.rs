@@ -137,9 +137,7 @@ impl Checker<'_> {
                 PartKind::Parameter(expansion) => match &expansion.op {
                     ParameterOp::Value | ParameterOp::Length => {}
                     ParameterOp::Substitute { word, .. } => self.word(word, files)?,
-                    ParameterOp::Remove { .. } => {
-                        return Err(self.feature("expansion is", &self.source(part.span)));
-                    }
+                    ParameterOp::Remove { pattern, .. } => self.word(pattern, false)?,
                 },
                 PartKind::DoubleQuoted(inner) => self.parts(inner, false)?,
                 PartKind::Tilde(_) => {
@@ -213,7 +211,7 @@ mod tests {
                 "expansion is not supported yet: ``date``",
             ),
             ("echo $((1))", "expansion is not supported yet: `$((1))`"),
-            ("echo ${x#a}", "expansion is not supported yet: `${x#a}`"),
+            ("echo ${x#$(a)}", "expansion is not supported yet: `$(a)`"),
             (
                 "echo ${x!$(a)}",
                 "expansion is not supported yet: `${x!$(a)}`",
@@ -274,7 +272,7 @@ mod tests {
             "[ -d / ]",
             "ls '*' ][",
             "a=* b='$c' d$e",
-            "echo ${x!} ${#x} \"${x-*}\"",
+            "echo ${x!} ${#x} ${x#*} \"${x-*}\"",
             "x=${x-*} echo >${x-*}",
             "set -- -e $1",
             "$a >$b 2>&$c",

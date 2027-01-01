@@ -4,16 +4,17 @@
 
 use std::borrow::Cow;
 use std::ffi::{OsStr, OsString};
-use std::fmt;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::{fmt, iter, mem};
 
 use hermish::syntax::ast::{
     Command, CommandKind, HereDoc, Parameter, ParameterExpansion, ParameterOp, PartKind,
-    RedirectTarget, SpecialParameter, Substitute, Word, WordPart,
+    RedirectTarget, Side, SpecialParameter, Substitute, Word, WordPart,
 };
 
 use crate::characters::Encoding;
 use crate::message;
+use crate::pattern::Pattern;
 use crate::shell::Shell;
 use crate::split::{Fields, Separators};
 
@@ -74,12 +75,16 @@ enum Context {
     Fields,
     /// 区切らずに、1つの文字列にする。
     Single,
+    /// 区切らずに、どこが引用されていたかも残して、パターンにする。
+    Pattern,
 }
 
 /// 展開の結果を集める。
 struct Output {
     context: Context,
     fields: Fields,
+    /// `Context::Pattern` のとき、それぞれのバイトが引用されていたか。
+    is_quoted: Vec<bool>,
 }
 
 impl Output {
@@ -87,24 +92,33 @@ impl Output {
         Output {
             context,
             fields: Fields::default(),
+            is_quoted: Vec::new(),
         }
     }
 
     /// 引用された文字列。空でも、語があることになる。
     fn quoted(&mut self, text: &[u8]) {
         self.fields.append_quoted(text);
+        self.mark(text, true);
     }
 
     /// 引用符の外に書かれた文字列。
     fn literal(&mut self, text: &[u8]) {
         self.fields.append_unquoted(text);
+        self.mark(text, false);
+    }
+
+    fn mark(&mut self, text: &[u8], quoted: bool) {
+        if self.context == Context::Pattern {
+            self.is_quoted.extend(iter::repeat_n(quoted, text.len()));
+        }
     }
 
     /// 展開した値。
     fn expanded(&mut self, shell: &Shell, value: &[u8], quoted: bool) {
         match (quoted, self.context) {
             (true, _) => self.quoted(value),
-            (false, Context::Single) => self.literal(value),
+            (false, Context::Single | Context::Pattern) => self.literal(value),
             (false, Context::Fields) => {
                 self.fields.split(value, &Separators::new(&shell.variables));
             }
@@ -172,7 +186,7 @@ fn parameter(
 ) -> Result<()> {
     let parameter = &expansion.parameter;
     match &expansion.op {
-        ParameterOp::Value => value_of(shell, parameter, quoted, output),
+        ParameterOp::Value => value_of(shell, parameter, quoted, output, whole),
         ParameterOp::Length => {
             let length = length(shell, parameter).to_string();
             output.expanded(shell, length.as_bytes(), quoted);
@@ -206,11 +220,11 @@ fn parameter(
                     let value = value(shell, word)?;
                     let set = shell.variables.set(name, value);
                     set.map_err(|err| Error(err.to_string()))?;
-                    value_of(shell, parameter, quoted, output);
+                    value_of(shell, parameter, quoted, output, whole);
                     return Ok(());
                 }
                 (Substitute::Default | Substitute::Error | Substitute::Assign, true) => {
-                    value_of(shell, parameter, quoted, output);
+                    value_of(shell, parameter, quoted, output, whole);
                     return Ok(());
                 }
             };
@@ -223,19 +237,46 @@ fn parameter(
             }
             parts(shell, replacement, style, output)?;
         }
-        ParameterOp::Remove { .. } => unreachable!("support::check() rejects this form"),
+        ParameterOp::Remove {
+            side,
+            longest,
+            pattern,
+        } => {
+            let mut text = Output::new(Context::Pattern);
+            parts(shell, &pattern.parts, Style::Written, &mut text)?;
+            let quoted_bytes = mem::take(&mut text.is_quoted);
+            let encoding = Encoding::of(&shell.variables);
+            let pattern = Pattern::new(&text.into_value(), &quoted_bytes, encoding);
+            value_of(shell, parameter, quoted, output, |value| match side {
+                Side::Prefix => &value[pattern.prefix(value, *longest).unwrap_or(0)..],
+                Side::Suffix => {
+                    let length = pattern.suffix(value, *longest).unwrap_or(0);
+                    &value[..value.len() - length]
+                }
+            });
+        }
     }
     Ok(())
 }
 
-/// 値をそのまま足す。
-fn value_of(shell: &Shell, parameter: &Parameter, quoted: bool, output: &mut Output) {
+fn whole(value: &[u8]) -> &[u8] {
+    value
+}
+
+/// 値のうち、`part` が返す部分を足す。`$@` と `$*` では、1つずつに使う。
+fn value_of(
+    shell: &Shell,
+    parameter: &Parameter,
+    quoted: bool,
+    output: &mut Output,
+    part: impl Fn(&[u8]) -> &[u8],
+) {
     match parameter {
-        Parameter::Special(SpecialParameter::At) => positional(shell, false, quoted, output),
-        Parameter::Special(SpecialParameter::Star) => positional(shell, true, quoted, output),
+        Parameter::Special(SpecialParameter::At) => positional(shell, false, quoted, output, part),
+        Parameter::Special(SpecialParameter::Star) => positional(shell, true, quoted, output, part),
         _ => {
             let value = lookup(shell, parameter).unwrap_or_default();
-            output.expanded(shell, &value, quoted);
+            output.expanded(shell, part(&value), quoted);
         }
     }
 }
@@ -274,14 +315,21 @@ fn length(shell: &Shell, parameter: &Parameter) -> usize {
 }
 
 /// `$@` と `$*`(XCU 2.5.2)。
-fn positional(shell: &Shell, is_star: bool, quoted: bool, output: &mut Output) {
+fn positional(
+    shell: &Shell,
+    is_star: bool,
+    quoted: bool,
+    output: &mut Output,
+    part: impl Fn(&[u8]) -> &[u8],
+) {
+    let values = shell.positional.iter().map(|value| part(value.as_bytes()));
     let separate = output.context == Context::Fields && !(is_star && quoted);
     if separate {
-        for (i, value) in shell.positional.iter().enumerate() {
+        for (i, value) in values.enumerate() {
             if i > 0 {
                 output.fields.end_field();
             }
-            output.expanded(shell, value.as_bytes(), quoted);
+            output.expanded(shell, value, quoted);
         }
         return;
     }
@@ -290,7 +338,7 @@ fn positional(shell: &Shell, is_star: bool, quoted: bool, output: &mut Output) {
         // 語を分けられない場所での `$@` は、規格では決まっていない。
         false => b" ",
     };
-    let values: Vec<&[u8]> = shell.positional.iter().map(|v| v.as_bytes()).collect();
+    let values: Vec<&[u8]> = values.collect();
     output.expanded(shell, &values.join(separator), quoted);
 }
 

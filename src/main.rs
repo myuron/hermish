@@ -8,8 +8,6 @@ mod fd;
 mod here_doc;
 mod input;
 mod message;
-// 次のコミットで、`${x%word}` が使う。
-#[cfg_attr(not(test), expect(dead_code))]
 mod pattern;
 mod process;
 mod quote;

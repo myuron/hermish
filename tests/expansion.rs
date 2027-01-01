@@ -20,7 +20,8 @@ fn output_of(script: &str) -> String {
         dir
     });
     let path = format!("{}:/usr/bin:/bin", dir.display());
-    let output = run(hermish().env("PATH", path), script);
+    // 文字の数え方が、テストを動かす環境で変わらないようにする。
+    let output = run(hermish().env("PATH", path).env("LC_ALL", "C"), script);
     assert_eq!(stderr(&output), "", "{script}");
     assert_eq!(output.status.code(), Some(0), "{script}");
     stdout(&output).into()
@@ -196,6 +197,40 @@ fn substituted_words_are_split_unless_quoted() {
             "<><>< >\n<><><w>\n",
         ),
         ("cat <<E\n${n-a \"b\" 'c'} ${n+x}.\nE", "a b 'c' .\n"),
+    ]);
+}
+
+/// `${x%word}` などの4つ。パターンの細かい規則は `src/pattern.rs` で確かめている。
+#[test]
+fn patterns_remove_a_prefix_or_a_suffix() {
+    check(&[
+        (
+            "x=a/b.c.d; p ${x#*/} ${x##*.} ${x%.*} ${x%%.*} ${x#z} \"${n#a}\" ${x%}",
+            "<b.c.d><d><a/b.c><a/b><a/b.c.d><><a/b.c.d>\n",
+        ),
+        // 全体を囲む引用符は、パターンには効かない(XCU 2.6.2)。
+        (
+            "x='a*b'; p \"${x#*}\" \"${x#\"*\"}\" \"${x#a\\*}\" ${x%\"*b\"}",
+            "<a*b><a*b><b><a>\n",
+        ),
+        // 展開した値は、引用しなければパターンになる。
+        (
+            "x='a*b' y='*'; p \"${x%$y}\" \"${x%%$y}\" \"${x#a\"$y\"}\"; y='\\*b'; p \"${x%$y}\"",
+            "<a*b><><b>\n<a>\n",
+        ),
+        (
+            "x='a b  c'; p ${x#a} \"${x#a}\"; IFS=:; x=a:b:c; p ${x#a}",
+            "<b><c>< b  c>\n<><b><c>\n",
+        ),
+        (
+            "set a.b c.d; p ${1%.*} \"${@%.*}\" \"${*#*.}\"; x=日本; p ${x%?} | od -An -tx1 | tr -d ' \\n'",
+            "<a><a><c><b d>\n3ce697a5e69c3e0a",
+        ),
+        ("LC_ALL=C.UTF-8; x=日本; p ${x%?} ${x#日}", "<日><本>\n"),
+        (
+            "x=ab; p ${x%${n=b}} $n; p ${x#${m=a}} | cat; p \"$m\"",
+            "<a><b>\n<b>\n<>\n",
+        ),
     ]);
 }
 
