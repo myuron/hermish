@@ -7,10 +7,13 @@ use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
-use hermish::syntax::ast::{HereDoc, Parameter, PartKind, SpecialParameter, Word, WordPart};
+use hermish::syntax::ast::{
+    HereDoc, Parameter, ParameterExpansion, PartKind, SpecialParameter, Word, WordPart,
+};
 
 use crate::message;
 use crate::shell::Shell;
+use crate::split::{Fields, Separators};
 
 /// 展開の誤り。対話でないシェルは終わる(XCU 2.8.1)。
 #[derive(Debug)]
@@ -24,7 +27,7 @@ impl fmt::Display for Error {
 
 type Result<T> = std::result::Result<T, Error>;
 
-/// コマンド名と引数。
+/// コマンド名と引数。1つの語が、0個や2個以上になることもある。
 pub fn words(shell: &Shell, words: &[Word]) -> Result<Vec<OsString>> {
     let mut fields = Vec::with_capacity(words.len());
     for word in words {
@@ -33,7 +36,9 @@ pub fn words(shell: &Shell, words: &[Word]) -> Result<Vec<OsString>> {
             fields.push(OsString::from_vec(text.to_vec()));
             continue;
         }
-        fields.push(self::word(shell, word)?);
+        let mut output = Output::new(Context::Fields);
+        parts(shell, &word.parts, false, &mut output)?;
+        fields.append(&mut output.into_fields()?);
     }
     Ok(fields)
 }
@@ -48,27 +53,87 @@ pub fn value(shell: &Shell, word: &Word) -> Result<Vec<u8>> {
     if let Some(text) = word.as_literal() {
         return Ok(text.to_vec());
     }
-    let mut output = Vec::new();
-    parts(shell, &word.parts, &mut output)?;
-    Ok(output)
+    let mut output = Output::new(Context::Single);
+    parts(shell, &word.parts, false, &mut output)?;
+    Ok(output.into_value())
 }
 
 /// ヒアドキュメントの本文。`"..."` の中と同じように展開する。
 pub fn here_doc(shell: &Shell, here_doc: &HereDoc) -> Result<Vec<u8>> {
-    let mut output = Vec::new();
-    parts(shell, &here_doc.body().parts, &mut output)?;
-    Ok(output)
+    let mut output = Output::new(Context::Single);
+    parts(shell, &here_doc.body().parts, true, &mut output)?;
+    Ok(output.into_value())
 }
 
-fn parts(shell: &Shell, parts: &[WordPart], output: &mut Vec<u8>) -> Result<()> {
+/// 展開の結果を、どう使うか。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Context {
+    /// 引用符の外の値を、IFS で複数の語に区切る。
+    Fields,
+    /// 区切らずに、1つの文字列にする。
+    Single,
+}
+
+/// 展開の結果を集める。
+struct Output {
+    context: Context,
+    fields: Fields,
+}
+
+impl Output {
+    fn new(context: Context) -> Self {
+        Output {
+            context,
+            fields: Fields::default(),
+        }
+    }
+
+    /// 引用された文字列。空でも、語があることになる。
+    fn quoted(&mut self, text: &[u8]) {
+        self.fields.append_quoted(text);
+    }
+
+    /// 引用符の外に書かれた文字列。
+    fn literal(&mut self, text: &[u8]) {
+        self.fields.append_unquoted(text);
+    }
+
+    /// 展開した値。
+    fn expanded(&mut self, shell: &Shell, value: &[u8], quoted: bool) {
+        match (quoted, self.context) {
+            (true, _) => self.quoted(value),
+            (false, Context::Single) => self.literal(value),
+            (false, Context::Fields) => {
+                self.fields.split(value, &Separators::new(&shell.variables));
+            }
+        }
+    }
+
+    fn into_fields(self) -> Result<Vec<OsString>> {
+        self.fields.into_vec().map_err(|pattern| {
+            let pattern = message::name(&pattern);
+            // 一致するファイルがあるかを調べずに、`*` のまま渡すと、間違った意味になる。
+            Error(format!(
+                "pathname expansion is not supported yet: `{pattern}`"
+            ))
+        })
+    }
+
+    fn into_value(self) -> Vec<u8> {
+        self.fields.into_value()
+    }
+}
+
+/// `quoted` は、`"..."` かヒアドキュメントの中か。
+fn parts(shell: &Shell, parts: &[WordPart], quoted: bool, output: &mut Output) -> Result<()> {
     for part in parts {
         match &part.kind {
-            PartKind::Literal(text) | PartKind::Quoted(text) => output.extend(text),
-            PartKind::DoubleQuoted(inner) => self::parts(shell, inner, output)?,
-            PartKind::Parameter(expansion) => {
-                let value = lookup(shell, &expansion.parameter);
-                output.extend_from_slice(&value.unwrap_or_default());
-            }
+            PartKind::Literal(text) if quoted => output.quoted(text),
+            PartKind::Literal(text) => output.literal(text),
+            PartKind::Quoted(text) => output.quoted(text),
+            PartKind::DoubleQuoted(inner) if inner.is_empty() => output.quoted(b""),
+            PartKind::DoubleQuoted(inner) => self::parts(shell, inner, true, output)?,
+            PartKind::Parameter(expansion) => parameter(shell, expansion, quoted, output),
             PartKind::BadSubstitution(source) => {
                 let source = message::name(OsStr::from_bytes(source));
                 return Err(Error(format!("{source}: bad substitution")));
@@ -79,6 +144,11 @@ fn parts(shell: &Shell, parts: &[WordPart], output: &mut Vec<u8>) -> Result<()> 
         }
     }
     Ok(())
+}
+
+fn parameter(shell: &Shell, expansion: &ParameterExpansion, quoted: bool, output: &mut Output) {
+    let value = lookup(shell, &expansion.parameter);
+    output.expanded(shell, &value.unwrap_or_default(), quoted);
 }
 
 /// 値。未設定なら `None`。

@@ -14,6 +14,7 @@ use hermish::syntax::ast::{
 };
 
 use crate::builtins;
+use crate::pattern::Finder;
 
 /// まだ実行できない構文か、組み込みコマンド。
 #[derive(Debug, PartialEq, Eq)]
@@ -77,10 +78,6 @@ impl Checker<'_> {
                 return Err(self.feature("pathname expansion is", &self.source(word.span)));
             }
             self.parts(&word.parts)?;
-            let splits = |part: &&WordPart| matches!(part.kind, PartKind::Parameter(_));
-            if let Some(part) = word.parts.iter().find(splits) {
-                return Err(self.feature("field splitting is", &self.source(part.span)));
-            }
         }
         for redirect in &command.redirects {
             self.redirect(redirect)?;
@@ -171,23 +168,15 @@ fn can_expand(expansion: &ParameterExpansion) -> bool {
     !positional && expansion.op == ParameterOp::Value
 }
 
-/// 引用符の外に、パス名展開の記号があるか。`[` は、後ろに `]` があるときだけ。
+/// 引用符の外に、パス名展開の記号があるか。展開した値は、展開するときに調べる。
 fn has_pattern(word: &Word) -> bool {
-    let mut in_bracket = false;
+    let mut finder = Finder::default();
     for part in &word.parts {
-        let PartKind::Literal(literal) = &part.kind else {
-            continue;
-        };
-        for byte in literal {
-            match byte {
-                b'*' | b'?' => return true,
-                b'[' => in_bracket = true,
-                b']' if in_bracket => return true,
-                _ => {}
-            }
+        if let PartKind::Literal(literal) = &part.kind {
+            finder.add(literal);
         }
     }
-    false
+    finder.found()
 }
 
 #[cfg(test)]
@@ -210,7 +199,6 @@ mod tests {
             ),
             ("echo $((1))", "expansion is not supported yet: `$((1))`"),
             ("echo ${x#a}", "expansion is not supported yet: `${x#a}`"),
-            ("echo a$b", "field splitting is not supported yet: `$b`"),
             ("rm a > $(b)", "expansion is not supported yet: `$(b)`"),
             (
                 "rm a 2>& b",
@@ -259,9 +247,9 @@ mod tests {
             "a; ! b && c || d | e",
             "[ -d / ]",
             "ls '*' ][",
-            "a=* b='$c'$d e",
+            "a=* b='$c' d$e",
             "echo ${x!}",
-            "a \"$b\" >$b 2>&$c",
+            "$a >$b 2>&$c",
             "cat <<E\na\\$(b) $b *\nE",
             "cat <<'E'\n$a\nE",
             ">a b <* 2>&1 3<&'-'",

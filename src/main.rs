@@ -1,18 +1,21 @@
 #![cfg_attr(not(test), no_main)]
 
 mod builtins;
+mod characters;
 mod exec;
 mod expand;
 mod fd;
 mod here_doc;
 mod input;
 mod message;
+mod pattern;
 mod process;
 mod quote;
 mod redirect;
 mod search;
 mod shell;
 mod signals;
+mod split;
 mod support;
 mod variables;
 

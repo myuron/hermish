@@ -37,32 +37,60 @@ fn check(cases: &[(&str, &str)]) {
 fn variables_are_replaced_by_their_values() {
     check(&[
         (
-            "x=1; p \"$x\" a\"$x-${x}b\" '$x' \\$x",
-            "<1><a1-1b><$x><$x>\n",
+            "x=1; p $x ${x} a$x-${x}b '$x' \\$x \"$x\"",
+            "<1><1><a1-1b><$x><$x><1>\n",
         ),
-        ("p \"$no_such\" \"a${no_such}b\"", "<><ab>\n"),
-        ("x=1 y=$x; p \"$y\"; x=2 y=$x; p \"$y\"", "<1>\n<2>\n"),
-        ("x=1; x=2 p \"$x\"; p \"$x\"", "<1>\n<1>\n"),
-        ("x=p; \"$x\" a", "<a>\n"),
+        ("p \"$no_such\" a${no_such}b", "<><ab>\n"),
+        ("x=1 y=$x; p $y; x=2 y=$x; p $y", "<1>\n<2>\n"),
+        ("x=1; x=2 p $x; p $x", "<1>\n<1>\n"),
+        ("x=p; $x a", "<a>\n"),
         ("x='a  b' y=$x z=\"$x\"; p \"$y\" \"$z\"", "<a  b><a  b>\n"),
-        ("x='$y'; p \"$x\"", "<$y>\n"),
+        ("x='$y'; p $x", "<$y>\n"),
     ]);
+}
+
+/// 単語分割(XCU 2.6.5)。細かい規則は `src/split.rs` で確かめている。
+#[test]
+fn unquoted_values_are_split() {
+    check(&[
+        (
+            "x=' a  b '; p $x; p x$x\"$x\"y",
+            "<a><b>\n<x><a><b>< a  b y>\n",
+        ),
+        ("x='  '; p a $x b$no_such; p $x; p $no_such", "<a><b>\n\n\n"),
+        ("IFS=:; x='a b:c'; p $x; p \"$x\"", "<a b><c>\n<a b:c>\n"),
+        ("x='a b'; IFS=; p $x; unset IFS; p $x", "<a b>\n<a><b>\n"),
+        // 書いたままの文字列は、区切らない。
+        ("IFS=b; p abc", "<abc>\n"),
+        // コマンド名も区切る。空になれば、次の語がコマンド名になる。
+        ("x='p a'; $x b; $no_such p c", "<a><b>\n<c>\n"),
+        ("false; $no_such; p $?", "<0>\n"),
+    ]);
+    // コマンド名がなくなれば、代入はシェルに残る。
+    check(&[("x=1; x=2 $no_such; p $x", "<2>\n")]);
+}
+
+/// 受け継いだ IFS は使わない(XCU 2.5.3)。
+#[test]
+fn ifs_starts_with_the_default_value() {
+    let output = run(hermish().env("IFS", "1"), "x='a b1c'; printf '<%s>' $x");
+    assert_eq!(stdout(&output), "<a><b1c>");
 }
 
 #[test]
 fn special_parameters_describe_the_shell() {
     check(&[
-        ("false; p \"$?\" \"$?\"; p \"$?\"", "<1><1>\n<0>\n"),
+        ("false; p $? $?; p $?", "<1><1>\n<0>\n"),
         (
-            "p \"$-\" \"$!\"; x=$$; p | p; sh -c 'test $PPID = '\"$x\" && p ok",
+            "p \"$-\" \"$!\"; x=$$; p | p; sh -c 'test $PPID = '$x && p ok",
             "<><>\n\n<ok>\n",
         ),
         (
-            "p \"$LINENO\"\n\np \"$LINENO\"; LINENO=9; p \"$LINENO\"",
+            "p $LINENO\n\np $LINENO; LINENO=9; p $LINENO",
             "<1>\n<3>\n<9>\n",
         ),
     ]);
-    let output = run(&mut hermish(), "echo \"$0 $PPID\"\n");
+    let output = run(&mut hermish(), "echo $0 $PPID\n");
     let parent = std::process::id();
     let name = env!("CARGO_BIN_EXE_hermish");
     assert_eq!(stdout(&output), format!("{name} {parent}\n"));
@@ -103,13 +131,25 @@ fn redirections_and_here_documents_are_expanded() {
 fn an_expansion_error_ends_the_shell() {
     let dir = temp_dir("expansion_errors");
     for (script, message) in [
-        ("rm keep \"${x!}\"", "${x!}: bad substitution"),
+        ("rm keep ${x!}", "${x!}: bad substitution"),
         ("rm keep >${x!}", "${x!}: bad substitution"),
         ("x=${x!} rm keep", "${x!}: bad substitution"),
         ("x=${x!}", "${x!}: bad substitution"),
         ("cat <<E\n${x!}\nE", "${x!}: bad substitution"),
         // 展開したあとで、まだできないことがわかるもの。
-        ("x=eval; \"$x\" rm keep", "eval: not supported yet"),
+        (
+            "x='k*'; rm $x",
+            "pathname expansion is not supported yet: `k*`",
+        ),
+        (
+            "x='k?'; rm -f ./$x",
+            "pathname expansion is not supported yet: `./k?`",
+        ),
+        (
+            "x=a]; rm [$x",
+            "pathname expansion is not supported yet: `[a]`",
+        ),
+        ("x=eval; $x rm keep", "eval: not supported yet"),
     ] {
         fs::write(dir.join("keep"), "").unwrap();
         let (stdout, stderr, status) = run_in(&dir, &format!("{script}\necho next"));
@@ -118,10 +158,7 @@ fn an_expansion_error_ends_the_shell() {
         assert!(dir.join("keep").exists(), "ran rm: {script}");
     }
     // パイプラインの中では、そのコマンドが終わるだけ。
-    let (stdout, _, status) = run_in(
-        &dir,
-        "echo \"${x!}\" | cat; cat | echo \"${x!}\" || echo next",
-    );
+    let (stdout, _, status) = run_in(&dir, "echo ${x!} | cat; cat | echo ${x!} || echo next");
     assert_eq!((&*stdout, status), ("next\n", 0));
 }
 
