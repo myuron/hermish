@@ -3,8 +3,9 @@
 use hermish::syntax::Span;
 use hermish::syntax::ast::*;
 
-/// `;` や `&` で終わる形にそろえる。引用は `'...'`、展開は `${...}` か `$(...)`、
-/// チルダ展開は `<~...>` になる。
+/// `;` や `&` で終わる形にそろえる。引用は `‘...’`、`"..."` は `“...”`、展開は `${...}`
+/// か `$(...)`、チルダ展開は `<~...>` になる。引用の記号を変えるのは、ただの文字の `'` や
+/// `"` と見分けるため。
 pub fn render(list: &List) -> String {
     let items: Vec<String> = list.items.iter().map(item).collect();
     items.join(" ")
@@ -119,8 +120,8 @@ fn part(part: &WordPart) -> String {
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
     match &part.kind {
         PartKind::Literal(literal) => text(literal),
-        PartKind::Quoted(quoted) => format!("'{}'", text(quoted)),
-        PartKind::DoubleQuoted(inner) => format!("\"{}\"", parts(inner)),
+        PartKind::Quoted(quoted) => format!("‘{}’", text(quoted)),
+        PartKind::DoubleQuoted(inner) => format!("“{}”", parts(inner)),
         PartKind::Tilde(user) => format!("<~{}>", text(user)),
         PartKind::Parameter(expansion) => parameter(expansion),
         PartKind::Command(list) => format!("$({})", render(list)),
