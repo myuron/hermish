@@ -1,0 +1,145 @@
+//! 組み込みコマンド。シェル自身の状態を変えるので、子プロセスにはできない。
+
+use std::env;
+use std::ffi::{OsStr, OsString};
+use std::io::{self, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Component, Path, PathBuf};
+
+use crate::exec::describe;
+use crate::shell::Shell;
+
+/// コマンドのあと、シェルを続けるか終えるか。
+pub enum Flow {
+    Continue,
+    Exit(u8),
+}
+
+type Builtin = fn(&mut Shell, &[OsString]) -> Flow;
+
+pub fn find(name: &OsStr) -> Option<Builtin> {
+    match name.as_bytes() {
+        b"cd" => Some(cd),
+        b"exit" => Some(exit),
+        _ => None,
+    }
+}
+
+/// `exit [n]`。n を省くと、直前のコマンドの終了ステータスで終わる。
+fn exit(shell: &mut Shell, args: &[OsString]) -> Flow {
+    match args {
+        [] => Flow::Exit(shell.last_status),
+        [status] => match status.to_str().and_then(|s| s.parse::<i64>().ok()) {
+            Some(status) => Flow::Exit((status & 0xff) as u8),
+            None => {
+                eprintln!(
+                    "hermish: exit: {}: numeric argument required",
+                    status.display()
+                );
+                Flow::Exit(2)
+            }
+        },
+        _ => {
+            eprintln!("hermish: exit: too many arguments");
+            shell.last_status = 1;
+            Flow::Continue
+        }
+    }
+}
+
+/// `cd [dir]` と `cd -`。
+fn cd(shell: &mut Shell, args: &[OsString]) -> Flow {
+    shell.last_status = match change_dir(shell, args) {
+        Ok(()) => 0,
+        Err(message) => {
+            eprintln!("hermish: cd: {message}");
+            1
+        }
+    };
+    Flow::Continue
+}
+
+fn change_dir(shell: &mut Shell, args: &[OsString]) -> Result<(), String> {
+    let variable = |name: &str| {
+        shell
+            .env
+            .get(OsStr::new(name))
+            .filter(|value| !value.is_empty())
+            .cloned()
+            .ok_or_else(|| format!("{name} not set"))
+    };
+    let (target, print) = match args {
+        [] => (variable("HOME")?, false),
+        [dir] if dir == "-" => (variable("OLDPWD")?, true),
+        [dir] if dir.as_bytes().starts_with(b"-") => {
+            return Err(format!("{}: options are not supported yet", dir.display()));
+        }
+        [dir] => (dir.clone(), false),
+        _ => return Err("too many arguments".into()),
+    };
+
+    let fail = |err: io::Error| format!("{}: {}", target.display(), describe(&err));
+    let old = logical_cwd(shell).map_err(fail)?;
+    let new = resolve(&old, Path::new(&target)).map_err(fail)?;
+    env::set_current_dir(&new).map_err(fail)?;
+
+    if print {
+        let mut line = new.as_os_str().as_bytes().to_vec();
+        line.push(b'\n');
+        // 移動は済んでいるので、表示に失敗しても続ける。
+        let _ = io::stdout().write_all(&line);
+    }
+    shell.env.insert("OLDPWD".into(), old.into());
+    shell.env.insert("PWD".into(), new.into());
+    Ok(())
+}
+
+/// 現在のディレクトリを、たどってきたシンボリックリンクを残した形で返す。
+///
+/// PWD が本当に現在地を指していれば使い、そうでなければ OS に聞く。
+pub fn logical_cwd(shell: &Shell) -> io::Result<PathBuf> {
+    if let Some(pwd) = shell.env.get(OsStr::new("PWD")).map(Path::new)
+        && is_clean(pwd)
+        && let (Ok(pwd_dir), Ok(here)) = (pwd.metadata(), Path::new(".").metadata())
+        && (pwd_dir.dev(), pwd_dir.ino()) == (here.dev(), here.ino())
+    {
+        return Ok(pwd.to_owned());
+    }
+    env::current_dir()
+}
+
+/// 絶対パスで、`.` や `..` を含まないか。
+fn is_clean(path: &Path) -> bool {
+    path.is_absolute()
+        && path
+            .as_os_str()
+            .as_bytes()
+            .split(|&byte| byte == b'/')
+            .all(|part| part != b"." && part != b"..")
+}
+
+/// `cwd` から見た `target` を、`.` と `..` を含まない絶対パスにする。
+///
+/// `..` は文字の上で1つ戻る(POSIX の `cd -L`)。リンク先へ入って `cd ..` すると、
+/// リンク先の親ではなく、リンクのあった場所へ戻る。
+fn resolve(cwd: &Path, target: &Path) -> io::Result<PathBuf> {
+    if target.as_os_str().is_empty() {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    let mut path = PathBuf::new();
+    for component in cwd.join(target).components() {
+        match component {
+            Component::ParentDir => {
+                // `cd missing/..` を成功させない。
+                if !path.metadata()?.is_dir() {
+                    return Err(io::ErrorKind::NotADirectory.into());
+                }
+                path.pop();
+            }
+            Component::CurDir => {}
+            other => path.push(other),
+        }
+    }
+    Ok(path)
+}

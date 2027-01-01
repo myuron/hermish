@@ -1,0 +1,199 @@
+//! ビルドした hermish を起動して、外から見える動きを確かめる。
+
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+fn hermish() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_hermish"))
+}
+
+/// `script` を標準入力から流し込んで、終わるまで待つ。
+fn run(command: &mut Command, script: &str) -> Output {
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(script.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+fn stdout(output: &Output) -> &str {
+    std::str::from_utf8(&output.stdout).unwrap()
+}
+
+fn stderr(output: &Output) -> &str {
+    std::str::from_utf8(&output.stderr).unwrap()
+}
+
+/// テストごとの空のディレクトリ。パスはシンボリックリンクを含まない。
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir.canonicalize().unwrap()
+}
+
+fn write_script(path: &Path, body: &str) {
+    fs::write(path, body).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn runs_commands_in_order_until_eof() {
+    let output = run(&mut hermish(), "echo one\n\n# comment\necho two  words");
+    assert_eq!(stdout(&output), "one\ntwo words\n");
+    // 対話でないときは、プロンプトを出さない。
+    assert_eq!(stderr(&output), "");
+    assert_eq!(output.status.code(), Some(0));
+}
+
+#[test]
+fn commands_can_read_the_rest_of_standard_input() {
+    let output = run(&mut hermish(), "cat\nhello\n");
+    assert_eq!(stdout(&output), "hello\n");
+}
+
+#[test]
+fn eof_returns_the_last_status() {
+    assert_eq!(run(&mut hermish(), "false\n").status.code(), Some(1));
+    assert_eq!(run(&mut hermish(), "false\ntrue\n").status.code(), Some(0));
+}
+
+#[test]
+fn exit_stops_the_shell() {
+    let output = run(&mut hermish(), "exit 7\necho unreachable\n");
+    assert_eq!(output.status.code(), Some(7));
+    assert_eq!(stdout(&output), "");
+
+    assert_eq!(run(&mut hermish(), "false\nexit\n").status.code(), Some(1));
+
+    let output = run(&mut hermish(), "exit abc\n");
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).contains("numeric argument required"));
+}
+
+#[test]
+fn missing_command_is_127_and_the_shell_goes_on() {
+    let output = run(&mut hermish(), "no-such-command\n");
+    assert_eq!(output.status.code(), Some(127));
+    assert_eq!(
+        stderr(&output),
+        "hermish: no-such-command: command not found\n"
+    );
+
+    let output = run(&mut hermish(), "no-such-command\necho still here\n");
+    assert_eq!(stdout(&output), "still here\n");
+}
+
+#[test]
+fn command_that_cannot_be_executed_is_126() {
+    let dir = temp_dir("not_executable");
+    fs::write(dir.join("plain"), "").unwrap();
+
+    let output = run(hermish().current_dir(&dir), "./plain\n");
+    assert_eq!(output.status.code(), Some(126));
+    let output = run(hermish().env("PATH", &dir), "plain\n");
+    assert_eq!(output.status.code(), Some(126));
+}
+
+#[test]
+fn path_is_searched_in_order() {
+    let dir = temp_dir("path_order");
+    for name in ["a", "b"] {
+        fs::create_dir(dir.join(name)).unwrap();
+        write_script(
+            &dir.join(name).join("tool"),
+            &format!("#!/bin/sh\necho {name}\n"),
+        );
+    }
+    let path = format!("{0}/b:{0}/a", dir.display());
+    let output = run(hermish().env("PATH", path), "tool\n");
+    assert_eq!(stdout(&output), "b\n");
+}
+
+#[test]
+fn command_killed_by_a_signal_is_128_plus_the_signal() {
+    let dir = temp_dir("signal");
+    write_script(&dir.join("die"), "#!/bin/sh\nkill -TERM $$\n");
+    let output = run(hermish().current_dir(&dir), "./die\n");
+    assert_eq!(output.status.code(), Some(128 + libc::SIGTERM));
+}
+
+#[test]
+fn unsupported_syntax_stops_a_script_before_it_runs_anything_wrong() {
+    let dir = temp_dir("unsupported");
+    fs::write(dir.join("keep"), "").unwrap();
+    let output = run(
+        hermish().current_dir(&dir),
+        "rm missing > keep\necho unreachable\n",
+    );
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        stderr(&output),
+        "hermish: redirection is not supported yet: `>`\n"
+    );
+    assert_eq!(stdout(&output), "");
+    assert!(dir.join("keep").exists());
+}
+
+#[test]
+fn arguments_are_rejected() {
+    let output = run(hermish().args(["-c", "echo hi"]), "");
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(stdout(&output), "");
+}
+
+#[test]
+fn cd_moves_the_shell_and_its_children() {
+    let dir = temp_dir("cd");
+    fs::create_dir(dir.join("sub")).unwrap();
+    let output = run(
+        hermish().current_dir(&dir).env("HOME", &dir),
+        "cd sub\n/bin/pwd\nprintenv PWD OLDPWD\ncd -\ncd sub/../sub/.\nprintenv PWD\ncd\nprintenv PWD\n",
+    );
+    let home = dir.display();
+    assert_eq!(stderr(&output), "");
+    assert_eq!(
+        stdout(&output),
+        format!("{home}/sub\n{home}/sub\n{home}\n{home}\n{home}/sub\n{home}\n")
+    );
+}
+
+#[test]
+fn cd_dot_dot_leaves_a_symlink_the_way_it_was_entered() {
+    let dir = temp_dir("cd_symlink");
+    fs::create_dir_all(dir.join("real/deep")).unwrap();
+    symlink(dir.join("real/deep"), dir.join("link")).unwrap();
+    let output = run(
+        hermish().current_dir(&dir),
+        "cd link\nprintenv PWD\ncd ..\n/bin/pwd\n",
+    );
+    assert_eq!(stdout(&output), format!("{0}/link\n{0}\n", dir.display()));
+}
+
+#[test]
+fn failed_cd_stays_where_it_was() {
+    let dir = temp_dir("cd_failure");
+    fs::write(dir.join("file"), "").unwrap();
+    for bad in ["cd missing", "cd file", "cd missing/..", "cd a b", "cd -x"] {
+        let output = run(hermish().current_dir(&dir), &format!("{bad}\n"));
+        assert_eq!(output.status.code(), Some(1), "{bad}");
+        assert!(stderr(&output).starts_with("hermish: cd: "), "{bad}");
+
+        let output = run(hermish().current_dir(&dir), &format!("{bad}\n/bin/pwd\n"));
+        assert_eq!(stdout(&output), format!("{}\n", dir.display()), "{bad}");
+    }
+
+    let output = run(hermish().env_remove("HOME"), "cd\n");
+    assert_eq!(stderr(&output), "hermish: cd: HOME not set\n");
+}

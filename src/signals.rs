@@ -1,0 +1,83 @@
+//! 対話シェルのシグナル処理。
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::{io, mem, ptr};
+
+/// 前に調べてから、SIGINT が届いたか。
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_interrupt(_: libc::c_int) {
+    INTERRUPTED.store(true, Ordering::Relaxed);
+}
+
+extern "C" fn do_nothing(_: libc::c_int) {}
+
+/// Ctrl-C などで、実行中のコマンドだけが止まり、シェルは残るようにする。
+///
+/// `SIG_IGN` にすると子プロセスも無視するようになる。ハンドラなら exec のときに
+/// 既定の動作へ戻るので、ほぼ何もしないハンドラを置く。
+pub fn install_interactive_handlers() {
+    // SIGINT は read を中断させ、入力中の行を捨てて新しいプロンプトを出す。
+    handle(libc::SIGINT, on_interrupt, 0);
+    // POSIX の sh は、対話のとき SIGQUIT と SIGTERM で終わらない。
+    handle(libc::SIGQUIT, do_nothing, libc::SA_RESTART);
+    handle(libc::SIGTERM, do_nothing, libc::SA_RESTART);
+}
+
+fn handle(signal: libc::c_int, handler: extern "C" fn(libc::c_int), flags: libc::c_int) {
+    // SAFETY: sigaction はゼロで初期化してよい構造体。ハンドラは何もしないか、
+    // アトミック変数に書くだけなので、どの時点で呼ばれても安全。
+    unsafe {
+        let mut action: libc::sigaction = mem::zeroed();
+        action.sa_sigaction = handler as libc::sighandler_t;
+        action.sa_flags = flags;
+        libc::sigemptyset(&mut action.sa_mask);
+        libc::sigaction(signal, &action, ptr::null_mut());
+    }
+}
+
+/// コマンドの実行中に届いた SIGINT を、次の入力への Ctrl-C と取り違えないように忘れる。
+pub fn forget_interrupt() {
+    INTERRUPTED.store(false, Ordering::Relaxed);
+}
+
+/// 標準入力が読めるようになるまで待つ。その前に SIGINT が届いたら `false` を返す。
+///
+/// いきなり read すると、その直前に届いた SIGINT を取りこぼして待ち続ける。SIGINT を
+/// 止めてから確認し、pselect が待つ間だけ受け取ることで、そのすき間をなくす。
+pub fn wait_for_input() -> io::Result<bool> {
+    // SAFETY: sigset_t と fd_set はゼロで初期化してよく、渡すポインタはすべて有効。
+    unsafe {
+        let mut interrupt: libc::sigset_t = mem::zeroed();
+        let mut original: libc::sigset_t = mem::zeroed();
+        libc::sigemptyset(&mut interrupt);
+        libc::sigaddset(&mut interrupt, libc::SIGINT);
+        libc::pthread_sigmask(libc::SIG_BLOCK, &interrupt, &mut original);
+
+        let result = loop {
+            if INTERRUPTED.swap(false, Ordering::Relaxed) {
+                break Ok(false);
+            }
+            let mut stdin: libc::fd_set = mem::zeroed();
+            libc::FD_SET(libc::STDIN_FILENO, &mut stdin);
+            let ready = libc::pselect(
+                libc::STDIN_FILENO + 1,
+                &mut stdin,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null(),
+                &original,
+            );
+            if ready >= 0 {
+                break Ok(true);
+            }
+            let err = io::Error::last_os_error();
+            if err.kind() != io::ErrorKind::Interrupted {
+                break Err(err);
+            }
+        };
+
+        libc::pthread_sigmask(libc::SIG_SETMASK, &original, ptr::null_mut());
+        result
+    }
+}
